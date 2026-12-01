@@ -88,7 +88,10 @@ Validating a directory is **not** a promise to deploy it; the comment says so.
 while the org keeps validating for its full wait, holding the deployment lock
 against every run behind it. The job id is read out of the CLI's output as it
 appears and saved to the job's environment, so the cleanup step can cancel it
-even when the process that started it is gone.
+even when the process that started it is gone. Releases up to 2.3.0 sent the
+cancel with a `--no-prompt` that `sf project deploy cancel` does not take; the CLI
+refused it before the org was asked, so every cancelled run, and every run that
+gave up waiting, left its validation running in the org.
 
 **The org is asked how the validation is going twice a minute, not every
 second.** The CLI's own `--wait` reads the status once a second for as long as
