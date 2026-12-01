@@ -1,7 +1,7 @@
 import {afterEach, describe, it}                                     from 'node:test';
 import assert                                                        from 'node:assert/strict';
 import {ConfigError}                                                 from '../lib/inputs.mjs';
-import {resolveConfig, resolveCredentials, treeList, TEST_LEVELS}    from '../lib/config.mjs';
+import {resolveConfig, resolveCredentials, TEST_LEVELS, treeList}    from '../lib/config.mjs';
 import {cliFailureMessage, deployFailureDetail, deployIdFrom, toPem} from '../lib/salesforce.mjs';
 import {versioned}                                                   from '../lib/toolchain.mjs';
 import {isEmpty, resolveRange, resolveScope}                         from '../lib/delta.mjs';
@@ -99,6 +99,19 @@ describe('resolveConfig', () => {
     await assert.rejects(() => resolveConfig(), /expected post, pre or ignore/);
   });
 
+  it('reads the status every thirty seconds unless told otherwise', async () => {
+    withJwt();
+    assert.equal((await resolveConfig()).pollInterval, 30);
+    process.env.INPUT_POLL_INTERVAL = '60';
+    assert.equal((await resolveConfig()).pollInterval, 60);
+  });
+
+  it('refuses a poll interval short enough to spend the org\'s API allowance', async () => {
+    withJwt();
+    process.env.INPUT_POLL_INTERVAL = '1';
+    await assert.rejects(() => resolveConfig(), /`poll-interval` input must be at least 5 seconds, not 1/);
+  });
+
   it('reads the API version out of sfdx-project.json when the caller names none', async () => {
     withJwt();
     process.env.INPUT_WORKING_DIRECTORY = 'test/fixtures/project';
@@ -128,7 +141,10 @@ describe('treeList', () => {
   });
 
   it('covers a repository with several package directories', () => {
-    assert.equal(treeList({sourceDirs: ['force-app', 'malyavi-app'], extraDirs: []}, 'and'), '`force-app/` and `malyavi-app/`');
+    assert.equal(treeList({
+      sourceDirs: ['force-app', 'malyavi-app'],
+      extraDirs: []
+    }, 'and'), '`force-app/` and `malyavi-app/`');
   });
 });
 
@@ -269,12 +285,22 @@ describe('deployFailureDetail', () => {
       success: false,
       details: {
         componentFailures: [
-          {fullName: 'AccountService', componentType: 'ApexClass', problem: 'Variable does not exist: x', lineNumber: 42},
+          {
+            fullName: 'AccountService',
+            componentType: 'ApexClass',
+            problem: 'Variable does not exist: x',
+            lineNumber: 42
+          },
           {fullName: 'Account.Region__c', componentType: 'CustomField', problem: 'duplicate value found'}
         ],
         runTestResult: {
           failures: [
-            {name: 'AccountServiceTest', methodName: 'insertsTheRecord', message: 'Assertion Failed', stackTrace: 'Class.AccountServiceTest'}
+            {
+              name: 'AccountServiceTest',
+              methodName: 'insertsTheRecord',
+              message: 'Assertion Failed',
+              stackTrace: 'Class.AccountServiceTest'
+            }
           ],
           codeCoverageWarnings: [{name: 'AccountService', message: 'Test coverage of 60% is below 75%'}]
         }
