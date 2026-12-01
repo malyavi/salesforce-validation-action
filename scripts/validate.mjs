@@ -107,7 +107,12 @@ async function main() {
 
   const delta = config.delta
     ? await group('Build the delta manifest', () => buildDelta(config))
-    : {baseSha: 'the whole source directory', package: {isEmpty: false}, destructive: {isEmpty: true}, extraChanged: false};
+    : {
+      baseSha: 'the whole source directory',
+      package: {isEmpty: false},
+      destructive: {isEmpty: true},
+      extraChanged: false
+    };
 
   // Published before the org is touched, so a later step can upload the
   // manifests or report the scope even when the validation itself fails.
@@ -183,8 +188,7 @@ async function validate(delta) {
     ...scope.args,
     ...command.args,
     '--test-level', ran.testLevel,
-    ...ran.tests.flatMap((name) => ['--tests', name]),
-    '--wait', String(config.waitMinutes)
+    ...ran.tests.flatMap((name) => ['--tests', name])
   ];
 
   let result;
@@ -192,6 +196,8 @@ async function validate(delta) {
     result = await deploy(args, {
       verb: command.verb,
       orgAlias: config.orgAlias,
+      waitMinutes: config.waitMinutes,
+      intervalSeconds: config.pollInterval,
       // Recorded as soon as the CLI prints it, so the cleanup step can cancel
       // a validation this process never gets to see the end of — and so the
       // structured report can be asked for even when the run failed.
