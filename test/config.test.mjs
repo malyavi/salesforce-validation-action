@@ -27,6 +27,21 @@ const withJwt = () => {
   process.env.INPUT_CLIENT_ID = '3MVG9abc';
 };
 
+describe('resolveConfig and the deployment anchor', () => {
+  it('refuses diff-from-anchor without an environment to name the tag', async () => {
+    withJwt();
+    process.env.INPUT_DIFF_FROM_ANCHOR = 'true';
+    await assert.rejects(() => resolveConfig(), /`diff-from-anchor`.*`environment`/s);
+  });
+
+  it('leaves it off by default', async () => {
+    withJwt();
+    const config = await resolveConfig();
+    assert.equal(config.diffFromAnchor, false);
+    assert.equal(config.anchorTagPrefix, 'ci/deployed');
+  });
+});
+
 describe('resolveCredentials', () => {
   it('reads the JWT bearer flow', () => {
     withJwt();
@@ -218,6 +233,52 @@ describe('resolveRange', () => {
       assert.match(thrown.message, /github\.event\.before/);
       return true;
     });
+  });
+});
+
+describe('resolveRange from the deployment anchor', () => {
+  const base = {baseSha: '', headSha: '', diffFromAnchor: true, environment: 'main'};
+  const at = (sha, type = 'commit') => async () => ({sha, type});
+  const holds = (answer) => async () => answer;
+
+  it('diffs from the anchor when the head contains it', async () => {
+    const range = await resolveRange(base, {readAnchor: at('a1'), contains: holds(true)});
+    assert.equal(range.baseSha, 'a1');
+    assert.match(range.baseSource, /ci\/deployed\/main/);
+  });
+
+  it('reads the tag the deploy action moves, named by the prefix and the environment', async () => {
+    let asked = '';
+    await resolveRange(
+      {...base, environment: 'staging', anchorTagPrefix: 'ci/live'},
+      {readAnchor: async (tag) => { asked = tag; return {sha: 'a1', type: 'commit'}; }, contains: holds(true)}
+    );
+    assert.equal(asked, 'ci/live/staging');
+  });
+
+  it('lets an explicit base win over the anchor', async () => {
+    const range = await resolveRange({...base, baseSha: 'abc123'}, {readAnchor: at('a1'), contains: holds(true)});
+    assert.equal(range.baseSha, 'abc123');
+  });
+
+  it('does not look at the anchor unless asked', async () => {
+    const range = await resolveRange(
+      {...base, diffFromAnchor: false, baseSha: 'abc123'},
+      {readAnchor: async () => assert.fail('The tag was read.'), contains: holds(true)}
+    );
+    assert.equal(range.baseSha, 'abc123');
+  });
+
+  it('falls back to the merge base when there is no tag, the tag is not a commit, or the head lacks it', async () => {
+    for (const seams of [
+      {readAnchor: async () => null, contains: holds(true)},
+      {readAnchor: at('t1', 'tag'), contains: holds(true)},
+      {readAnchor: at('a1'), contains: holds(false)}
+    ]) {
+      // With no event to read a merge base from, the fallback is the refusal that asks for `base-sha`:
+      // reaching it shows the anchor was passed over.
+      await assert.rejects(() => resolveRange(base, seams), /pass `base-sha`/);
+    }
   });
 });
 
