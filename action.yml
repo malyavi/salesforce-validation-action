@@ -75,10 +75,10 @@ inputs:
       deployment will, including commits merged since a deploy that failed or
       stood down. Needs `environment` and a checkout whose history holds that
       commit. Falls back to the merge base, with a line in the log, when there
-      is no such tag or the head does not contain it. An explicit `base-sha`
+      is no `environment`, no such tag, or the head does not contain it. An explicit `base-sha`
       still wins.
     required: false
-    default: 'false'
+    default: 'true'
   anchor-tag-prefix:
     description: The deploy action's tag prefix, for a caller that changed it. Only read with `diff-from-anchor`.
     required: false

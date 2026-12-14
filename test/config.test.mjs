@@ -34,11 +34,26 @@ describe('resolveConfig and the deployment anchor', () => {
     await assert.rejects(() => resolveConfig(), /`diff-from-anchor`.*`environment`/s);
   });
 
-  it('leaves it off by default', async () => {
+  it('is on by default when an environment names the tag', async () => {
+    withJwt();
+    process.env.INPUT_ENVIRONMENT = 'main';
+    const config = await resolveConfig();
+    assert.equal(config.diffFromAnchor, true);
+    assert.equal(config.anchorTagPrefix, 'ci/deployed');
+  });
+
+  it('stays off without an environment unless asked for outright', async () => {
     withJwt();
     const config = await resolveConfig();
     assert.equal(config.diffFromAnchor, false);
-    assert.equal(config.anchorTagPrefix, 'ci/deployed');
+  });
+
+  it('can be turned off', async () => {
+    withJwt();
+    process.env.INPUT_ENVIRONMENT = 'main';
+    process.env.INPUT_DIFF_FROM_ANCHOR = 'false';
+    const config = await resolveConfig();
+    assert.equal(config.diffFromAnchor, false);
   });
 });
 

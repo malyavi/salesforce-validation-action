@@ -116,8 +116,8 @@ diffs from the merge base never sees them together with the change in front of
 it: a field renamed in one pull request and still referenced in another passes
 each check, then fails the deployment that carries both.
 
-With `diff-from-anchor: true` the base is that tag, so the delta is what the next
-deployment would send. It is used only when the tag points at a commit, the
+With `diff-from-anchor` on, which is the default, the base is that tag, so the delta is what the next
+deployment would send. It is used only when `environment` is set, the tag points at a commit, the
 checkout holds it (`fetch-depth: 0`) and the head contains it; otherwise the run
 says why in the log and diffs from the merge base as before. A `base-sha` you
 pass still wins. `environment` names the tag, so use the deploy action's value
@@ -214,7 +214,7 @@ refused by name, before anything is installed.
 | `extra-dirs` | — | Directories outside the delta, validated whole when one of them changes. |
 | `delta` | `true` | Off validates the whole source directory — how a repository checks an org it has never deployed to. |
 | `base-sha` | merge base | Commit to diff against. Pass it to save an API call, or to give a push event a base. Wins over `diff-from-anchor`. |
-| `diff-from-anchor` | `false` | Diff from the commit the deployment last reached the org at, so the validation carries what the next deployment will; see below. Needs `environment`. |
+| `diff-from-anchor` | `true` | Diff from the commit the deployment last reached the org at, so the validation carries what the next deployment will; see below. Used when `environment` is set; `false` diffs from the merge base. |
 | `anchor-tag-prefix` | `ci/deployed` | The deploy action's tag prefix, for a caller that changed it. |
 | `head-sha` | `HEAD` | Commit to diff up to. |
 | `ignore-whitespace` | `true` | Whether a whitespace-only change counts. |
