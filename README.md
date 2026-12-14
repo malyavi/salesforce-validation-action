@@ -107,6 +107,29 @@ cost about thirty-five requests. A reading that fails is tried again; after five
 in a row, or once `wait-minutes` has passed, the run cancels the validation and
 fails.
 
+## Validating what the next deployment will carry
+
+A deployment builds its delta from the tag it moves to each commit it reaches
+the org at (`ci/deployed/<environment>`), so when one deployment fails or stands
+down for a newer commit, its changes ride along with the next. A validation that
+diffs from the merge base never sees them together with the change in front of
+it: a field renamed in one pull request and still referenced in another passes
+each check, then fails the deployment that carries both.
+
+With `diff-from-anchor` on, which is the default, the base is that tag, so the delta is what the next
+deployment would send. It is used only when `environment` is set, the tag points at a commit, the
+checkout holds it (`fetch-depth: 0`) and the head contains it; otherwise the run
+says why in the log and diffs from the merge base as before. A `base-sha` you
+pass still wins. `environment` names the tag, so use the deploy action's value
+for the same org.
+
+```yaml
+- uses: malyavi/salesforce-validation-action@v2
+  with:
+    environment: ${{ github.base_ref }}
+    diff-from-anchor: 'true'
+```
+
 ## Recording a validation for a quick deploy
 
 The org keeps a succeeded validation for ten days, and in that window the same
@@ -190,7 +213,9 @@ refused by name, before anything is installed.
 | `source-dirs` | `force-app` | The package directories the delta is built from. Several get one flag each, so a repository with more than one produces a single delta whose manifest resolves a component in either. |
 | `extra-dirs` | — | Directories outside the delta, validated whole when one of them changes. |
 | `delta` | `true` | Off validates the whole source directory — how a repository checks an org it has never deployed to. |
-| `base-sha` | merge base | Commit to diff against. Pass it to save an API call, or to give a push event a base. |
+| `base-sha` | merge base | Commit to diff against. Pass it to save an API call, or to give a push event a base. Wins over `diff-from-anchor`. |
+| `diff-from-anchor` | `true` | Diff from the commit the deployment last reached the org at, so the validation carries what the next deployment will; see below. Used when `environment` is set; `false` diffs from the merge base. |
+| `anchor-tag-prefix` | `ci/deployed` | The deploy action's tag prefix, for a caller that changed it. |
 | `head-sha` | `HEAD` | Commit to diff up to. |
 | `ignore-whitespace` | `true` | Whether a whitespace-only change counts. |
 | `destructive-changes` | `post` | `post`, `pre` or `ignore`. |

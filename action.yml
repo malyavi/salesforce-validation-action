@@ -67,6 +67,23 @@ inputs:
       request's target branch, which costs one API call.
     required: false
     default: ''
+  diff-from-anchor:
+    description: >-
+      On by default. Diff from the commit the deployment last reached the org
+      at (the `<anchor-tag-prefix>/<environment>` tag the deploy action moves)
+      instead of the merge base, so the validation carries everything the next
+      deployment will, including commits merged since a deploy that failed or
+      stood down. Needs a checkout whose history holds that commit. Falls back
+      to the merge base, with a line in the log, when there is no such tag or
+      the head does not contain it. Without `environment` it is skipped unless
+      set to `true` outright, which is then an error. Set `false` to always
+      diff from the merge base. An explicit `base-sha` still wins.
+    required: false
+    default: ''
+  anchor-tag-prefix:
+    description: The deploy action's tag prefix, for a caller that changed it. Only read with `diff-from-anchor`.
+    required: false
+    default: 'ci/deployed'
   head-sha:
     description: Commit to diff up to. Defaults to `HEAD`, which is what is checked out.
     required: false
@@ -277,6 +294,8 @@ runs:
         INPUT_EXTRA_DIRS: ${{ inputs.extra-dirs }}
         INPUT_DELTA: ${{ inputs.delta }}
         INPUT_BASE_SHA: ${{ inputs.base-sha }}
+        INPUT_DIFF_FROM_ANCHOR: ${{ inputs.diff-from-anchor }}
+        INPUT_ANCHOR_TAG_PREFIX: ${{ inputs.anchor-tag-prefix }}
         INPUT_HEAD_SHA: ${{ inputs.head-sha }}
         INPUT_IGNORE_WHITESPACE: ${{ inputs.ignore-whitespace }}
         INPUT_DESTRUCTIVE_CHANGES: ${{ inputs.destructive-changes }}
