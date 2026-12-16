@@ -265,6 +265,37 @@ describe('resolveConfig under merge-queue', () => {
     assert.equal((await resolveConfig()).testLevel, 'NoTestRun');
   });
 
+  it('validates a pull request at the level the caller names instead', async () => {
+    withJwt();
+    process.env.INPUT_MERGE_QUEUE = 'true';
+    process.env.INPUT_PULL_REQUEST_TEST_LEVEL = 'RunSpecifiedTests';
+    process.env.INPUT_TESTS = 'AccountTest';
+    process.env.GITHUB_EVENT_NAME = 'pull_request';
+    const config = await resolveConfig();
+    assert.equal(config.testLevel, 'RunSpecifiedTests');
+    assert.deepEqual(config.tests, ['AccountTest']);
+    assert.equal(config.recordValidation, false);
+  });
+
+  it('refuses a pull request level that is not one, or that names no tests', async () => {
+    withJwt();
+    process.env.INPUT_MERGE_QUEUE = 'true';
+    process.env.GITHUB_EVENT_NAME = 'pull_request';
+    process.env.INPUT_PULL_REQUEST_TEST_LEVEL = 'RunSomeTests';
+    await assert.rejects(() => resolveConfig(), /Unknown `pull-request-test-level` "RunSomeTests"/);
+    process.env.INPUT_PULL_REQUEST_TEST_LEVEL = 'RunSpecifiedTests';
+    await assert.rejects(() => resolveConfig(), /`pull-request-test-level: RunSpecifiedTests` needs the `tests` input/);
+  });
+
+  it('does not read the pull request level on a merge group, or with the queue off', async () => {
+    withJwt();
+    process.env.INPUT_PULL_REQUEST_TEST_LEVEL = 'RunSomeTests';
+    assert.equal((await resolveConfig()).testLevel, 'RunLocalTests');
+    process.env.INPUT_MERGE_QUEUE = 'true';
+    process.env.GITHUB_EVENT_NAME = 'merge_group';
+    assert.equal((await resolveConfig()).testLevel, 'RunLocalTests');
+  });
+
   it('gives a merge group the configured level, the record and its base branch', async () => {
     withJwt();
     process.env.INPUT_MERGE_QUEUE = 'true';
@@ -312,6 +343,43 @@ describe('resolveRange', () => {
       assert.match(thrown.message, /github\.event\.before/);
       return true;
     });
+  });
+});
+
+describe('resolveRange from the merge base', () => {
+  const answering = (asked) => async (base, head) => {
+    asked.push([base, head]);
+    return {merge_base_commit: {sha: 'm1'}};
+  };
+
+  it('asks the API about the commit checked out, not about HEAD', async () => {
+    // To the API `HEAD` is the default branch, whatever is checked out here.
+    process.env.GITHUB_BASE_REF = 'release';
+    const asked = [];
+    const range = await resolveRange(
+      {baseSha: '', headSha: ''},
+      {commit: async () => 'c0ffee', compare: answering(asked)}
+    );
+    assert.deepEqual(asked, [['release', 'c0ffee']]);
+    assert.equal(range.baseSha, 'm1');
+    assert.equal(range.headSha, 'HEAD');
+  });
+
+  it('falls back to the ref as given when git cannot resolve it', async () => {
+    process.env.GITHUB_BASE_REF = 'main';
+    const asked = [];
+    await resolveRange({baseSha: '', headSha: 'abc123'}, {commit: async () => null, compare: answering(asked)});
+    assert.deepEqual(asked, [['main', 'abc123']]);
+  });
+
+  it('diffs a merge group from the branch its payload names', async () => {
+    const asked = [];
+    const range = await resolveRange(
+      {baseSha: '', headSha: '', queueBaseRef: 'release'},
+      {commit: async () => 'c0ffee', compare: answering(asked)}
+    );
+    assert.deepEqual(asked, [['release', 'c0ffee']]);
+    assert.match(range.baseSource, /merge base with release/);
   });
 });
 

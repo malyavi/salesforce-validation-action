@@ -205,13 +205,21 @@ inputs:
     description: >-
       Whether the repository merges through a merge queue, with this action
       running on both `pull_request` and `merge_group`. A pull request is then
-      validated with `RunRelevantTests`, the tests the org finds relevant to
-      the package, and is never recorded for a quick deploy; a merge group is
+      validated at `pull-request-test-level`, by default the tests the org
+      finds relevant to the package, and is never recorded for a quick deploy; a merge group is
       validated at `test-level` and recorded when `record-validation` is on,
       so the deployment promotes what the queue validated. Off, the default,
       every run behaves the same whatever the event.
     required: false
     default: 'false'
+  pull-request-test-level:
+    description: >-
+      The test level a pull request is validated at under `merge-queue`. Only
+      read then. `RunSpecifiedTests` runs the classes `tests` names. Raise it
+      to `RunLocalTests` for a repository whose relevant tests alone do not
+      reach the coverage the org requires.
+    required: false
+    default: RunRelevantTests
   working-directory:
     description: Directory holding the Salesforce project.
     required: false
@@ -328,6 +336,7 @@ runs:
         INPUT_RECORD_VALIDATION: ${{ inputs.record-validation }}
         INPUT_VALIDATION_TAG_PREFIX: ${{ inputs.validation-tag-prefix }}
         INPUT_MERGE_QUEUE: ${{ inputs.merge-queue }}
+        INPUT_PULL_REQUEST_TEST_LEVEL: ${{ inputs.pull-request-test-level }}
         INPUT_WORKING_DIRECTORY: ${{ inputs.working-directory }}
         INPUT_COMMENT: ${{ inputs.comment }}
         INPUT_COMMENT_SECTION: ${{ inputs.comment-section }}

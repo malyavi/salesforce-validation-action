@@ -197,7 +197,7 @@ a change is validated twice, and the two runs do different jobs:
 
 | | Pull request | Merge group |
 | --- | --- | --- |
-| Tests | `RunRelevantTests`: the tests the org finds relevant to the package | `test-level`, as configured |
+| Tests | `pull-request-test-level`, by default `RunRelevantTests`: the tests the org finds relevant to the package | `test-level`, as configured |
 | Recorded for a quick deploy | never, whatever `record-validation` says | when `record-validation` is on |
 
 The pull request's run only has to say whether the change is worth queueing.
@@ -219,7 +219,7 @@ permissions:
 - uses: actions/checkout@v7
   with:
     fetch-depth: 0
-- uses: malyavi/salesforce-validation-action@v1
+- uses: malyavi/salesforce-validation-action@v2.5.0   # the first release with `merge-queue`
   with:
     jwt-key: ${{ secrets.SF_JWT_KEY }}
     username: ${{ vars.SF_USERNAME }}
@@ -231,6 +231,8 @@ permissions:
 
 Worth knowing:
 
+- **Pin a release that has the input.** An older one only warns about an input
+  it does not know, and then fails every merge group for want of a base.
 - **The job needs the same name on both events**, since the queue waits for the
   check the branch requires.
 - **Name the environment outright.** It names the deployment anchor the merge
@@ -242,8 +244,16 @@ Worth knowing:
   merge and deploy one after the other, the first is promoted and the second
   runs its tests. A deploy workflow that lets the newest push replace a waiting
   one deploys both as one delta, which the newest group's record covers.
+- **A later validation may void an earlier one too.** The platform's own
+  pages do not say so, but other tools' documentation does. If it holds, a
+  push to one pull request can void the queue's validation of another before
+  it deploys, and that deployment runs its tests again.
 - **`RunRelevantTests` is a beta of the platform's**, and it keeps the rule
-  that every class and trigger in the package is covered to 75%.
+  that every class and trigger in the package is covered to 75%. A class
+  covered partly by a test the org does not pick as relevant fails that rule
+  on the pull request though the full run would pass. Mark the test it missed,
+  with `@IsTest(testFor='ApexClass:<name>')` or `@IsTest(critical=true)`, or
+  set `pull-request-test-level` to another level.
 - **A merge group has no pull request**, so its result is in the job summary
   and not in the shared comment.
 
@@ -298,6 +308,7 @@ refused by name, before anything is installed.
 | `record-validation` | `false` | Record a passing run as `ci/validated/<environment>/<tree>` for the deploy action to promote. Needs `contents: write`. |
 | `validation-tag-prefix` | `ci/validated` | Where the records are written; the environment and the tree follow it. |
 | `merge-queue` | `false` | Split the work for a merge queue: relevant tests and no record on a pull request, `test-level` and the record on a merge group; see above. |
+| `pull-request-test-level` | `RunRelevantTests` | The level a pull request is validated at under `merge-queue`. |
 | `working-directory` | `.` | Directory holding the project. |
 | `comment`, `comment-section`, `comment-tag`, `comment-section-order`, `pr-number`, `github-token` | | The shared comment; see below. |
 
