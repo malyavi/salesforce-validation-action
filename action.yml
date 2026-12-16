@@ -115,7 +115,7 @@ inputs:
     required: false
     default: 'true'
   test-level:
-    description: '`NoTestRun`, `RunSpecifiedTests`, `RunLocalTests` or `RunAllTestsInOrg`.'
+    description: '`NoTestRun`, `RunSpecifiedTests`, `RunRelevantTests`, `RunLocalTests` or `RunAllTestsInOrg`.'
     required: false
     default: RunLocalTests
   tests:
@@ -201,6 +201,17 @@ inputs:
       the validated tree follow it.
     required: false
     default: ci/validated
+  merge-queue:
+    description: >-
+      Whether the repository merges through a merge queue, with this action
+      running on both `pull_request` and `merge_group`. A pull request is then
+      validated with `RunRelevantTests`, the tests the org finds relevant to
+      the package, and is never recorded for a quick deploy; a merge group is
+      validated at `test-level` and recorded when `record-validation` is on,
+      so the deployment promotes what the queue validated. Off, the default,
+      every run behaves the same whatever the event.
+    required: false
+    default: 'false'
   working-directory:
     description: Directory holding the Salesforce project.
     required: false
@@ -316,6 +327,7 @@ runs:
         INPUT_ENVIRONMENT: ${{ inputs.environment }}
         INPUT_RECORD_VALIDATION: ${{ inputs.record-validation }}
         INPUT_VALIDATION_TAG_PREFIX: ${{ inputs.validation-tag-prefix }}
+        INPUT_MERGE_QUEUE: ${{ inputs.merge-queue }}
         INPUT_WORKING_DIRECTORY: ${{ inputs.working-directory }}
         INPUT_COMMENT: ${{ inputs.comment }}
         INPUT_COMMENT_SECTION: ${{ inputs.comment-section }}
