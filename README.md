@@ -190,6 +190,73 @@ Writing the tag needs `contents: write`; without it the run warns and passes,
 and the deployment runs its tests. Records older than ten days are swept each
 time a new one is written.
 
+## Merging through a merge queue
+
+Off by default, and with it off nothing here applies. With `merge-queue: true`
+a change is validated twice, and the two runs do different jobs:
+
+| | Pull request | Merge group |
+| --- | --- | --- |
+| Tests | `pull-request-test-level`, by default `RunRelevantTests`: the tests the org finds relevant to the package | `test-level`, as configured |
+| Recorded for a quick deploy | never, whatever `record-validation` says | when `record-validation` is on |
+
+The pull request's run only has to say whether the change is worth queueing.
+The merge group's run validates the commit that lands, on top of everything
+queued ahead of it, so it is the one a deployment promotes. A deployment that
+finds no usable record runs in full, as it always has. Any event other than
+`merge_group` counts as the pull request's side, and a `test-level` of
+`NoTestRun` stays `NoTestRun`.
+
+```yaml
+on:
+  pull_request:
+  merge_group:
+
+permissions:
+  contents: write        # the merge group's record is a tag
+  pull-requests: write
+
+- uses: actions/checkout@v7
+  with:
+    fetch-depth: 0
+- uses: malyavi/salesforce-validation-action@v2.5.0   # the first release with `merge-queue`
+  with:
+    jwt-key: ${{ secrets.SF_JWT_KEY }}
+    username: ${{ vars.SF_USERNAME }}
+    client-id: ${{ vars.SF_CLIENT_ID }}
+    environment: main      # not github.base_ref, which a merge group leaves empty
+    merge-queue: 'true'
+    record-validation: 'true'
+```
+
+Worth knowing:
+
+- **Pin a release that has the input.** An older one only warns about an input
+  it does not know, and then fails every merge group for want of a base.
+- **The job needs the same name on both events**, since the queue waits for the
+  check the branch requires.
+- **Name the environment outright.** It names the deployment anchor the merge
+  group diffs from, and the record. A group behind another in the queue is then
+  validated together with the ones ahead of it, which is what the org will
+  receive; without an anchor the run diffs from the merge base with the
+  queue's branch.
+- **The org voids its validations when a deployment lands.** When two groups
+  merge and deploy one after the other, the first is promoted and the second
+  runs its tests. A deploy workflow that lets the newest push replace a waiting
+  one deploys both as one delta, which the newest group's record covers.
+- **A later validation may void an earlier one too.** The platform's own
+  pages do not say so, but other tools' documentation does. If it holds, a
+  push to one pull request can void the queue's validation of another before
+  it deploys, and that deployment runs its tests again.
+- **`RunRelevantTests` is a beta of the platform's**, and it keeps the rule
+  that every class and trigger in the package is covered to 75%. A class
+  covered partly by a test the org does not pick as relevant fails that rule
+  on the pull request though the full run would pass. Mark the test it missed,
+  with `@IsTest(testFor='ApexClass:<name>')` or `@IsTest(critical=true)`, or
+  set `pull-request-test-level` to another level.
+- **A merge group has no pull request**, so its result is in the job summary
+  and not in the shared comment.
+
 ## Inputs
 
 ### The credential
@@ -221,7 +288,7 @@ refused by name, before anything is installed.
 | `destructive-changes` | `post` | `post`, `pre` or `ignore`. |
 | `prune-destructive` | `true` | Whether to drop deletions the org has already applied. |
 | `retire-flows` | `true` | Whether to rewrite flow deletions into ones the org accepts: every version, deactivated first. |
-| `test-level` | `RunLocalTests` | `NoTestRun`, `RunSpecifiedTests`, `RunLocalTests` or `RunAllTestsInOrg`. A UI-only delta runs at `NoTestRun` regardless; see above. |
+| `test-level` | `RunLocalTests` | `NoTestRun`, `RunSpecifiedTests`, `RunRelevantTests`, `RunLocalTests` or `RunAllTestsInOrg`. A UI-only delta runs at `NoTestRun` regardless; see above. |
 | `tests` | — | Classes for `RunSpecifiedTests`. |
 | `wait-minutes` | `30` | How long to wait for the org. |
 | `poll-interval` | `30` | The longest pause, in seconds, between two readings of the validation's status; at least 5. Each reading is one API request; see above. |
@@ -240,6 +307,8 @@ refused by name, before anything is installed.
 | `environment` | — | What the org is called, for the messages — and for the validation record's name, so use the deploy action's value for the same org. |
 | `record-validation` | `false` | Record a passing run as `ci/validated/<environment>/<tree>` for the deploy action to promote. Needs `contents: write`. |
 | `validation-tag-prefix` | `ci/validated` | Where the records are written; the environment and the tree follow it. |
+| `merge-queue` | `false` | Split the work for a merge queue: relevant tests and no record on a pull request, `test-level` and the record on a merge group; see above. |
+| `pull-request-test-level` | `RunRelevantTests` | The level a pull request is validated at under `merge-queue`. |
 | `working-directory` | `.` | Directory holding the project. |
 | `comment`, `comment-section`, `comment-tag`, `comment-section-order`, `pr-number`, `github-token` | | The shared comment; see below. |
 

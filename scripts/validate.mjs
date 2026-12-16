@@ -96,6 +96,15 @@ async function main() {
     process.chdir(config.cwd);
   }
 
+  if (config.stage === 'queue') {
+    console.log(`Merge queue: validating the merge group at \`${config.testLevel}\`.`);
+  } else if (config.stage === 'pull-request') {
+    console.log(
+      `Merge queue: validating the pull request at \`${config.testLevel}\`, without a record for a quick deploy; ` +
+      'the merge group gets the full run.'
+    );
+  }
+
   if (config.skipIfSuperseded && await isSuperseded(await runContext(config))) {
     await publishOutcome('skipped');
     return;
@@ -229,8 +238,11 @@ async function validate(delta) {
     : '';
   await setOutput('validation-tag', recordTag);
 
-  await summary(summaryPassed(ran, scope, result.deployId, recordTag, testing.reason));
-  await comment(renderPassed(config, delta, result.deployId));
+  // A pull request's run under `merge-queue` is not offered for a quick deploy:
+  // the queue validates what actually merges, and that is the one to promote.
+  const promotable = config.stage === 'pull-request' ? undefined : result.deployId;
+  await summary(summaryPassed(ran, scope, promotable, recordTag, testing.reason));
+  await comment(renderPassed(config, delta, promotable));
   await publishOutcome('passed', result.deployId);
 }
 

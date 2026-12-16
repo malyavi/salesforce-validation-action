@@ -1,4 +1,5 @@
 import {afterEach, describe, it}                                     from 'node:test';
+import {fileURLToPath}                                               from 'node:url';
 import assert                                                        from 'node:assert/strict';
 import {ConfigError}                                                 from '../lib/inputs.mjs';
 import {resolveConfig, resolveCredentials, TEST_LEVELS, treeList}    from '../lib/config.mjs';
@@ -19,6 +20,8 @@ afterEach(() => {
     }
   }
   delete process.env.GITHUB_BASE_REF;
+  delete process.env.GITHUB_EVENT_NAME;
+  delete process.env.GITHUB_EVENT_PATH;
 });
 
 const withJwt = () => {
@@ -224,6 +227,98 @@ describe('versioned', () => {
   });
 });
 
+describe('resolveConfig under merge-queue', () => {
+  const mergeGroupEvent = fileURLToPath(new URL('./fixtures/merge-group-event.json', import.meta.url));
+
+  it('changes nothing when it is off, whatever the event', async () => {
+    withJwt();
+    process.env.INPUT_RECORD_VALIDATION = 'true';
+    for (const event of ['pull_request', 'merge_group']) {
+      process.env.GITHUB_EVENT_NAME = event;
+      const config = await resolveConfig();
+      assert.equal(config.stage, '');
+      assert.equal(config.testLevel, 'RunLocalTests');
+      assert.equal(config.recordValidation, true);
+      assert.equal(config.queueBaseRef, '');
+    }
+  });
+
+  it('validates a pull request with the relevant tests and never records it', async () => {
+    withJwt();
+    process.env.INPUT_MERGE_QUEUE = 'true';
+    process.env.INPUT_RECORD_VALIDATION = 'true';
+    process.env.INPUT_TEST_LEVEL = 'RunSpecifiedTests';
+    process.env.INPUT_TESTS = 'AccountTest';
+    process.env.GITHUB_EVENT_NAME = 'pull_request';
+    const config = await resolveConfig();
+    assert.equal(config.stage, 'pull-request');
+    assert.equal(config.testLevel, 'RunRelevantTests');
+    assert.deepEqual(config.tests, []);
+    assert.equal(config.recordValidation, false);
+  });
+
+  it('leaves a pull request that asked for no tests without any', async () => {
+    withJwt();
+    process.env.INPUT_MERGE_QUEUE = 'true';
+    process.env.INPUT_TEST_LEVEL = 'NoTestRun';
+    process.env.GITHUB_EVENT_NAME = 'pull_request';
+    assert.equal((await resolveConfig()).testLevel, 'NoTestRun');
+  });
+
+  it('validates a pull request at the level the caller names instead', async () => {
+    withJwt();
+    process.env.INPUT_MERGE_QUEUE = 'true';
+    process.env.INPUT_PULL_REQUEST_TEST_LEVEL = 'RunSpecifiedTests';
+    process.env.INPUT_TESTS = 'AccountTest';
+    process.env.GITHUB_EVENT_NAME = 'pull_request';
+    const config = await resolveConfig();
+    assert.equal(config.testLevel, 'RunSpecifiedTests');
+    assert.deepEqual(config.tests, ['AccountTest']);
+    assert.equal(config.recordValidation, false);
+  });
+
+  it('refuses a pull request level that is not one, or that names no tests', async () => {
+    withJwt();
+    process.env.INPUT_MERGE_QUEUE = 'true';
+    process.env.GITHUB_EVENT_NAME = 'pull_request';
+    process.env.INPUT_PULL_REQUEST_TEST_LEVEL = 'RunSomeTests';
+    await assert.rejects(() => resolveConfig(), /Unknown `pull-request-test-level` "RunSomeTests"/);
+    process.env.INPUT_PULL_REQUEST_TEST_LEVEL = 'RunSpecifiedTests';
+    await assert.rejects(() => resolveConfig(), /`pull-request-test-level: RunSpecifiedTests` needs the `tests` input/);
+  });
+
+  it('does not read the pull request level on a merge group, or with the queue off', async () => {
+    withJwt();
+    process.env.INPUT_PULL_REQUEST_TEST_LEVEL = 'RunSomeTests';
+    assert.equal((await resolveConfig()).testLevel, 'RunLocalTests');
+    process.env.INPUT_MERGE_QUEUE = 'true';
+    process.env.GITHUB_EVENT_NAME = 'merge_group';
+    assert.equal((await resolveConfig()).testLevel, 'RunLocalTests');
+  });
+
+  it('gives a merge group the configured level, the record and its base branch', async () => {
+    withJwt();
+    process.env.INPUT_MERGE_QUEUE = 'true';
+    process.env.INPUT_RECORD_VALIDATION = 'true';
+    process.env.GITHUB_EVENT_NAME = 'merge_group';
+    process.env.GITHUB_EVENT_PATH = mergeGroupEvent;
+    const config = await resolveConfig();
+    assert.equal(config.stage, 'queue');
+    assert.equal(config.testLevel, 'RunLocalTests');
+    assert.equal(config.recordValidation, true);
+    assert.equal(config.queueBaseRef, 'main');
+  });
+
+  it('still resolves a merge group whose payload cannot be read', async () => {
+    withJwt();
+    process.env.INPUT_MERGE_QUEUE = 'true';
+    process.env.GITHUB_EVENT_NAME = 'merge_group';
+    const config = await resolveConfig();
+    assert.equal(config.stage, 'queue');
+    assert.equal(config.queueBaseRef, '');
+  });
+});
+
 describe('resolveRange', () => {
   it('takes an explicit base and says so', async () => {
     const range = await resolveRange({baseSha: 'abc123', headSha: ''});
@@ -251,6 +346,43 @@ describe('resolveRange', () => {
   });
 });
 
+describe('resolveRange from the merge base', () => {
+  const answering = (asked) => async (base, head) => {
+    asked.push([base, head]);
+    return {merge_base_commit: {sha: 'm1'}};
+  };
+
+  it('asks the API about the commit checked out, not about HEAD', async () => {
+    // To the API `HEAD` is the default branch, whatever is checked out here.
+    process.env.GITHUB_BASE_REF = 'release';
+    const asked = [];
+    const range = await resolveRange(
+      {baseSha: '', headSha: ''},
+      {commit: async () => 'c0ffee', compare: answering(asked)}
+    );
+    assert.deepEqual(asked, [['release', 'c0ffee']]);
+    assert.equal(range.baseSha, 'm1');
+    assert.equal(range.headSha, 'HEAD');
+  });
+
+  it('falls back to the ref as given when git cannot resolve it', async () => {
+    process.env.GITHUB_BASE_REF = 'main';
+    const asked = [];
+    await resolveRange({baseSha: '', headSha: 'abc123'}, {commit: async () => null, compare: answering(asked)});
+    assert.deepEqual(asked, [['main', 'abc123']]);
+  });
+
+  it('diffs a merge group from the branch its payload names', async () => {
+    const asked = [];
+    const range = await resolveRange(
+      {baseSha: '', headSha: '', queueBaseRef: 'release'},
+      {commit: async () => 'c0ffee', compare: answering(asked)}
+    );
+    assert.deepEqual(asked, [['release', 'c0ffee']]);
+    assert.match(range.baseSource, /merge base with release/);
+  });
+});
+
 describe('resolveRange from the deployment anchor', () => {
   const base = {baseSha: '', headSha: '', diffFromAnchor: true, environment: 'main'};
   const at = (sha, type = 'commit') => async () => ({sha, type});
@@ -266,7 +398,12 @@ describe('resolveRange from the deployment anchor', () => {
     let asked = '';
     await resolveRange(
       {...base, environment: 'staging', anchorTagPrefix: 'ci/live'},
-      {readAnchor: async (tag) => { asked = tag; return {sha: 'a1', type: 'commit'}; }, contains: holds(true)}
+      {
+        readAnchor: async (tag) => {
+          asked = tag;
+          return {sha: 'a1', type: 'commit'};
+        }, contains: holds(true)
+      }
     );
     assert.equal(asked, 'ci/live/staging');
   });
