@@ -117,6 +117,13 @@ describe('followDeployment', () => {
     assert.equal(gone.reads(), MAX_READ_FAILURES);
   });
 
+  it('stops at once at a reading that was refused, which the next would be as well', async () => {
+    const refused = Object.assign(new Error('Malyavi has stopped deployments to this org.'), {isFinal: true});
+    const {options, reads} = stubbed([refused]);
+    await assert.rejects(() => followDeployment('0AfXX0000000001AAA', options), refused);
+    assert.equal(reads(), 1);
+  });
+
   it('stops at the wait, reading once at the deadline and not sleeping past it', async () => {
     const {options, sleeps} = stubbed([running]);
     await assert.rejects(

@@ -39,7 +39,7 @@ jobs:
       - name: Unit tests
         run: npm test
 
-      - name: Check that action.yml parses
+      - name: Check that action.yml and the published workflow parse
         run: |
           pip install --quiet --disable-pip-version-check pyyaml
           python3 test/check-action-yaml.py
@@ -77,6 +77,31 @@ jobs:
           fail() { echo "::error::$1"; exit 1; }
           [ "${{ steps.no-credential.outcome }}" = "failure" ] || fail "A run with no credential must fail; it reported '${{ steps.no-credential.outcome }}'."
           [ "${{ steps.no-credential.outputs.outcome }}" = "failed" ] || fail "The action's outcome output should be 'failed', got '${{ steps.no-credential.outputs.outcome }}'."
+
+      # Through Malyavi, from a job that has no identity token to show it: the
+      # refusal is this action's own and comes before anything is asked, so it
+      # is also what shows that the inputs reach the script.
+      - name: Go through Malyavi without the identity permission
+        id: no-identity
+        uses: ./
+        continue-on-error: true
+        with:
+          working-directory: ${{ runner.temp }}/fixture
+          malyavi-org-id: 00Dxx0000001gERAAY
+          delta: 'false'
+          install-toolchain: 'false'
+          comment: 'false'
+          skip-if-superseded: 'false'
+          json-report: ${{ runner.temp }}/no-identity.json
+
+      - name: Check that it refused, and named the permission
+        env:
+          OUTCOME: ${{ steps.no-identity.outputs.outcome }}
+          REPORT: ${{ runner.temp }}/no-identity.json
+        run: |
+          fail() { echo "::error::$1"; exit 1; }
+          [ "$OUTCOME" = "failed" ] || fail "A run without an identity token must fail; it reported '$OUTCOME'."
+          grep -q 'id-token: write' "$REPORT" || fail "The refusal does not name the permission: $(cat "$REPORT" 2>&1)"
 
       # The empty-delta path: a documentation-only change, which must finish
       # green without ever authenticating. This is the call that installs the

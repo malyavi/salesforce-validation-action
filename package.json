@@ -1,6 +1,6 @@
 {
   "name": "salesforce-validation-action",
-  "version": "1.0.0",
+  "version": "2.6.0",
   "private": true,
   "description": "GitHub Action validating changed Salesforce metadata against an org",
   "type": "module",

@@ -1,11 +1,16 @@
-import {writeFile}                               from 'node:fs/promises';
+import {mkdtemp, writeFile}                      from 'node:fs/promises';
+import {tmpdir}                                  from 'node:os';
+import {join}                                    from 'node:path';
 import {commentConfig, updateCommentSection}     from '../lib/comment.mjs';
 import {resolveConfig, treeList}                 from '../lib/config.mjs';
+import {connectionFor}                           from '../lib/connection.mjs';
+import {requireContained}                        from '../lib/contained.mjs';
 import {error, group, setOutput, summary, warn}  from '../lib/core.mjs';
-import {buildDelta, isEmpty, resolveScope}       from '../lib/delta.mjs';
+import {buildDelta, isEmpty}                     from '../lib/delta.mjs';
 import {pruneDestructive, renderPruned}          from '../lib/destructive.mjs';
 import {renderFlowDeletions, stageFlowDeletions} from '../lib/flows.mjs';
-import {failureMessage}                          from '../lib/inputs.mjs';
+import {ConfigError, failureMessage}             from '../lib/inputs.mjs';
+import {MalyaviRefusal}                          from '../lib/malyavi.mjs';
 import {renderDeltaSummary}                      from '../lib/manifest.mjs';
 import {recordValidation}                        from '../lib/record.mjs';
 import {
@@ -17,17 +22,7 @@ import {
   summaryNothing,
   summaryPassed
 }                                                from '../lib/report.mjs';
-import {
-  authenticate,
-  checkOnlyCommand,
-  clearActiveDeployment,
-  cliFailureMessage,
-  deploy,
-  deployFailureDetail,
-  fetchDeployReport,
-  registerActiveDeployment,
-  teardown
-}                                                from '../lib/salesforce.mjs';
+import {deployFailureDetail}                     from '../lib/salesforce.mjs';
 import {isSuperseded, runContext}                from '../lib/superseded.mjs';
 import {resolveTestLevel}                        from '../lib/test-level.mjs';
 import {installToolchain}                        from '../lib/toolchain.mjs';
@@ -42,6 +37,9 @@ import {installToolchain}                        from '../lib/toolchain.mjs';
  * the org and the summary should describe what will actually be attempted
  * rather than what the git diff alone implied.
  *
+ * How the org is reached — the CLI with a credential, or requests Malyavi
+ * signs — is `lib/connection.mjs`'s to know, and nothing here depends on it.
+ *
  * A passing run can leave a record of itself — `record-validation` — that the
  * deploy action promotes with a quick deploy once the change lands, instead of
  * running the tests again. See `lib/record.mjs`.
@@ -53,7 +51,10 @@ let commented = false;
 /** The resolved configuration, for the signal handlers and the failure handler. */
 let config = null;
 
-/** The deployment's job id, as soon as the CLI prints it — a failed run has one too. */
+/** How this run reaches the org; see `lib/connection.mjs`. */
+let org = null;
+
+/** The deployment's job id, as soon as it is known — a failed run has one too. */
 let jobId = null;
 
 let shuttingDown = false;
@@ -75,7 +76,7 @@ async function handleSignal(signal) {
   }
   shuttingDown = true;
   console.log(`\nReceived ${signal}. Cancelling the validation…`);
-  await teardown({orgAlias: config?.orgAlias, keyPath: config?.keyPath});
+  await org?.teardown();
   process.exit(1);
 }
 
@@ -90,10 +91,20 @@ for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) {
  */
 async function main() {
   config = await resolveConfig();
+  org = connectionFor(config);
   if (config.cwd !== '.') {
     // Once, here, rather than threaded through every call: the CLI, git and
     // every file read then agree about where they are.
     process.chdir(config.cwd);
+  }
+
+  if (config.stage === 'queue') {
+    console.log(`Merge queue: validating the merge group at \`${config.testLevel}\`.`);
+  } else if (config.stage === 'pull-request') {
+    console.log(
+      `Merge queue: validating the pull request at \`${config.testLevel}\`, without a record for a quick deploy; ` +
+      'the merge group gets the full run.'
+    );
   }
 
   if (config.skipIfSuperseded && await isSuperseded(await runContext(config))) {
@@ -102,7 +113,15 @@ async function main() {
   }
 
   if (config.installToolchain) {
-    await group('Install the Salesforce CLI', () => installToolchain({...config, needsDelta: config.delta}));
+    await group('Install the Salesforce CLI', async () => installToolchain({
+      ...config,
+      needsDelta: config.delta,
+      installDir: config.malyavi ? await emptyDir() : undefined
+    }));
+  }
+
+  if (config.malyavi) {
+    await requireContained(config);
   }
 
   const delta = config.delta
@@ -126,12 +145,12 @@ async function main() {
     return;
   }
 
-  await group('Authenticate to the org', () => authenticate(config));
+  await group('Authenticate to the org', () => org.connect());
 
   if (config.delta && config.pruneDestructive && !delta.destructive.isEmpty) {
     const pruned = await group(
       'Check the deletions against the org',
-      () => pruneDestructive(delta.destructive, config)
+      () => pruneDestructive(delta.destructive, {...config, list: org.listMembers})
     );
     delta.destructive = pruned.manifest;
     await summary(renderDeltaSummary(delta, config) + renderPruned(pruned));
@@ -154,7 +173,10 @@ async function main() {
   // After the pruning, so a flow the org has already lost is not looked up;
   // and before the scope is resolved, because it rewrites both manifests.
   if (config.delta && config.retireFlows && !delta.destructive.isEmpty) {
-    const staged = await group('Check the deleted flows against the org', () => stageFlowDeletions(delta, config));
+    const staged = await group(
+      'Check the deleted flows against the org',
+      () => stageFlowDeletions(delta, config, {versions: org.flowVersions})
+    );
     await summary(renderFlowDeletions(staged));
     await publishDelta(delta);
   }
@@ -169,7 +191,7 @@ async function main() {
  * @return {Promise<void>}
  */
 async function validate(delta) {
-  const scope = await group('Resolve the validation scope', () => resolveScope(delta, config));
+  const scope = await group('Resolve the validation scope', () => org.resolveScope(delta));
 
   // A delta of markup alone — components, pages, email templates — is
   // validated without the Apex tests, whatever level was asked for: nothing in
@@ -181,43 +203,25 @@ async function validate(delta) {
   }
   const ran = {...config, testLevel: testing.testLevel, tests: testing.tests};
 
-  // A dry run rather than a validation when no tests run: the CLI's `validate`
-  // refuses `NoTestRun`, and the org sees the same check-only request either way.
-  const command = checkOnlyCommand(ran.testLevel);
-  const args = [
-    ...scope.args,
-    ...command.args,
-    '--test-level', ran.testLevel,
-    ...ran.tests.flatMap((name) => ['--tests', name])
-  ];
-
   let result;
   try {
-    result = await deploy(args, {
-      verb: command.verb,
-      orgAlias: config.orgAlias,
-      waitMinutes: config.waitMinutes,
-      intervalSeconds: config.pollInterval,
-      // Recorded as soon as the CLI prints it, so the cleanup step can cancel
-      // a validation this process never gets to see the end of — and so the
-      // structured report can be asked for even when the run failed.
-      onJobId: (id) => {
-        jobId = id;
-        registerActiveDeployment(id, config.orgAlias);
-      }
+    result = await org.deploy(scope, ran, (id) => {
+      jobId = id;
     });
   } catch (thrown) {
-    await clearActiveDeployment();
-    // The transcript travels with the failure: a run the CLI refused before
-    // the org was asked has no job, no report and nothing but this to say why.
-    await writeJsonReport(jobId, thrown.output ?? thrown.message);
+    if (thrown instanceof MalyaviRefusal) {
+      // Nothing was validated, so there is no result to report as one.
+      throw thrown;
+    }
+    // The reason travels with the failure: a run refused before the org was
+    // asked has no job, no report and nothing but this to say why.
+    await writeJsonReport(jobId, org.failureReason(thrown));
     await summary(summaryFailed(config, scope, thrown.output ?? thrown.message));
     await comment(renderFailed(config, delta));
     await publishOutcome('failed');
     throw thrown;
   }
 
-  await clearActiveDeployment();
   await writeJsonReport(result.deployId ?? jobId);
 
   // Recorded before it is reported, so the summary can say where.
@@ -229,8 +233,11 @@ async function validate(delta) {
     : '';
   await setOutput('validation-tag', recordTag);
 
-  await summary(summaryPassed(ran, scope, result.deployId, recordTag, testing.reason));
-  await comment(renderPassed(config, delta, result.deployId));
+  // A pull request's run under `merge-queue` is not offered for a quick deploy:
+  // the queue validates what actually merges, and that is the one to promote.
+  const promotable = config.stage === 'pull-request' ? undefined : result.deployId;
+  await summary(summaryPassed(ran, scope, promotable, recordTag, testing.reason));
+  await comment(renderPassed(config, delta, promotable));
   await publishOutcome('passed', result.deployId);
 }
 
@@ -252,16 +259,17 @@ async function validate(delta) {
  * on top of a red run.
  *
  * @param {string|undefined} deployId The deployment's job id
- * @param {string} [cliOutput] The CLI's transcript, when the run failed
+ * @param {string|null} [reason] What to say of a failed run whose report carries no message of its own
+ * @param {string|null} [refusal] The code of Malyavi's refusal, when that is what stopped the run
  * @return {Promise<void>}
  */
-async function writeJsonReport(deployId, cliOutput) {
+async function writeJsonReport(deployId, reason = null, refusal = null) {
   if (!config.jsonReport) {
     return;
   }
 
-  const report = await fetchDeployReport(deployId, config.orgAlias);
-  const detail = deployFailureDetail(report, {fallbackMessage: cliFailureMessage(cliOutput)});
+  const report = await org.fetchReport(deployId);
+  const detail = deployFailureDetail(report, {fallbackMessage: reason, refusal});
   try {
     await writeFile(config.jsonReport, `${JSON.stringify(detail, null, 2)}\n`, 'utf8');
     console.log(`Wrote the deployment report to ${config.jsonReport}.`);
@@ -272,6 +280,18 @@ async function writeJsonReport(deployId, cliOutput) {
   await setOutput('json-report-path', config.jsonReport);
   await setOutput('component-failures', detail.errors.length);
   await setOutput('test-failures', detail.tests.length);
+}
+
+/**
+ * A new directory with nothing in it, to install the toolchain from.
+ *
+ * npm and the CLI read configuration from the directory they run in, and an
+ * `.npmrc` in the pull request could name the registry they install from.
+ *
+ * @return {Promise<string>} Its path
+ */
+function emptyDir() {
+  return mkdtemp(join(process.env.RUNNER_TEMP || tmpdir(), 'toolchain-'));
 }
 
 /**
@@ -314,14 +334,20 @@ async function publishOutcome(outcome, deployId) {
 try {
   await main();
 } catch (thrown) {
+  const isRefused = thrown instanceof MalyaviRefusal;
   error(failureMessage(thrown));
+  if (config?.malyavi && (isRefused || thrown instanceof ConfigError)) {
+    // Written without a job id: what a caller has to act on is the refusal.
+    await writeJsonReport(undefined, thrown.message, isRefused ? thrown.code : null);
+    await summary(renderRefusal(config, thrown.message));
+  }
   if (!commented) {
     // A refusal the caller can act on — a missing credential, a malformed
     // input — is worth saying on the pull request; a failed validation has
     // already said everything in its own section.
     await updateCommentSection(
       config?.section ?? 'validation',
-      renderRefusal(config, thrown.exitCode === undefined
+      renderRefusal(config, thrown.exitCode === undefined || isRefused
         ? thrown.message
         : 'the validation could not be completed; read the job log.'),
       commentConfig()
@@ -330,7 +356,9 @@ try {
   await setOutput('outcome', 'failed');
   process.exitCode = 1;
 } finally {
-  if (config?.logout) {
-    await teardown({orgAlias: config.orgAlias, keyPath: config.keyPath});
+  // Through Malyavi there is no session for `logout` to spare, and a
+  // validation still running is cancelled whatever it says.
+  if (config?.logout || config?.malyavi) {
+    await org?.teardown();
   }
 }
