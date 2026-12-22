@@ -1,11 +1,11 @@
-import {afterEach, describe, it}                                     from 'node:test';
-import {fileURLToPath}                                               from 'node:url';
-import assert                                                        from 'node:assert/strict';
-import {ConfigError}                                                 from '../lib/inputs.mjs';
-import {resolveConfig, resolveCredentials, TEST_LEVELS, treeList}    from '../lib/config.mjs';
-import {cliFailureMessage, deployFailureDetail, deployIdFrom, toPem} from '../lib/salesforce.mjs';
-import {versioned}                                                   from '../lib/toolchain.mjs';
-import {isEmpty, resolveRange, resolveScope}                         from '../lib/delta.mjs';
+import {afterEach, describe, it}                                                  from 'node:test';
+import {fileURLToPath}                                                            from 'node:url';
+import assert                                                                     from 'node:assert/strict';
+import {ConfigError}                                                              from '../lib/inputs.mjs';
+import {resolveConfig, resolveCredentials, resolveMalyavi, TEST_LEVELS, treeList} from '../lib/config.mjs';
+import {cliFailureMessage, deployFailureDetail, deployIdFrom, toPem}              from '../lib/salesforce.mjs';
+import {versioned}                                                                from '../lib/toolchain.mjs';
+import {isEmpty, resolveRange, resolveScope}                                      from '../lib/delta.mjs';
 
 /**
  * Everything the action decides before it touches an org — which is where a
@@ -621,5 +621,43 @@ describe('cliFailureMessage', () => {
   it('answers null for no transcript at all, so the report keeps its own wording', () => {
     assert.equal(cliFailureMessage(undefined), null);
     assert.equal(cliFailureMessage('   \n'), null);
+  });
+});
+
+describe('resolveMalyavi', () => {
+  const ORG_ID = '00Dxx0000001gERAAY';
+
+  it('is not in use until an org is named', async () => {
+    withJwt();
+    assert.equal((await resolveConfig()).malyavi, null);
+  });
+
+  it('needs no credential, and holds none', async () => {
+    process.env.INPUT_MALYAVI_ORG_ID = ORG_ID;
+    const config = await resolveConfig();
+    assert.deepEqual(config.malyavi, {orgId: ORG_ID, stage: 'production'});
+    assert.equal(config.jwtKey, undefined);
+  });
+
+  it('refuses a credential beside it, rather than choosing one', () => {
+    withJwt();
+    process.env.INPUT_MALYAVI_ORG_ID = ORG_ID;
+    assert.throws(resolveMalyavi, /not both/);
+  });
+
+  it('refuses an id that is not an org\'s, and a stage that is an address', () => {
+    for (const id of ['00Dxx0000001gER', '001xx0000001gERAAY', `${ORG_ID}/..`]) {
+      process.env.INPUT_MALYAVI_ORG_ID = id;
+      assert.throws(resolveMalyavi, /18-character/, id);
+    }
+    process.env.INPUT_MALYAVI_ORG_ID = ORG_ID;
+    for (const stage of ['https://example.com', 'toString', 'Production']) {
+      process.env.INPUT_MALYAVI_STAGE = stage;
+      assert.throws(resolveMalyavi, /production, staging/, stage);
+    }
+  });
+
+  it('is offered when no credential was given', () => {
+    assert.throws(() => resolveCredentials('org'), /malyavi-org-id/);
   });
 });

@@ -1,7 +1,8 @@
-import {tmpdir}   from 'node:os';
-import {join}     from 'node:path';
-import {input}    from '../lib/inputs.mjs';
-import {teardown} from '../lib/salesforce.mjs';
+import {tmpdir}         from 'node:os';
+import {join}           from 'node:path';
+import {resolveMalyavi} from '../lib/config.mjs';
+import {connectionFor}  from '../lib/connection.mjs';
+import {input}          from '../lib/inputs.mjs';
 
 /**
  * Belt-and-braces cleanup, run from a step with `if: always()`.
@@ -13,11 +14,19 @@ import {teardown} from '../lib/salesforce.mjs';
  * validation may still be running in the org, holding the deployment lock
  * against every run behind it.
  *
+ * A run connected through Malyavi has only the last of the three to clean up,
+ * and asks for a new proof to do it with.
+ *
  * Never fails: it runs after the verdict has already been decided.
  */
 const orgAlias = input('org-alias', 'validation-target');
 
-await teardown({
-  orgAlias,
-  keyPath: join(process.env.RUNNER_TEMP || tmpdir(), `sf-auth-${orgAlias}.key`)
-});
+try {
+  await connectionFor({
+    malyavi: resolveMalyavi(),
+    orgAlias,
+    keyPath: join(process.env.RUNNER_TEMP || tmpdir(), `sf-auth-${orgAlias}.key`)
+  }).teardown();
+} catch (thrown) {
+  console.log(`Nothing to clean up: ${thrown.message}`);
+}

@@ -1,0 +1,59 @@
+#!/usr/bin/env node
+// A Salesforce CLI with no org behind it: writes the delta sfdx-git-delta would
+// have, answers as the org in org.mjs, and logs how it was called.
+
+import fs                                                                    from 'node:fs';
+import path                                                                  from 'node:path';
+import {COMPONENTS, DEPLOY_ID, DESTRUCTIVE_XML, FLOWS, PACKAGE_XML, RESULTS} from '../org.mjs';
+
+const args = process.argv.slice(2);
+const after = (flag) => args[args.indexOf(flag) + 1];
+const secrets = ['ACTIONS_ID_TOKEN_REQUEST_TOKEN', 'ACTIONS_ID_TOKEN_REQUEST_URL', 'GITHUB_TOKEN'];
+fs.appendFileSync(process.env.FAKE_LOG, JSON.stringify({
+  sf: args, holds: secrets.filter((name) => process.env[name]), replaces: process.env.SF_APPLY_REPLACEMENTS_ON_CONVERT
+}) + '\n');
+const scenario = JSON.parse(process.env.FAKE_SCENARIO || '{}');
+const result = RESULTS[scenario.result ?? 'passed'];
+const write = (file, text) => {
+  fs.mkdirSync(path.dirname(file), {recursive: true});
+  fs.writeFileSync(file, text);
+};
+
+switch (args.slice(0, 3).join(' ')) {
+  case 'sgd source delta':
+    write(path.join(after('--output-dir'), 'package/package.xml'),
+      scenario.onlyDeletions ? PACKAGE_XML.replace(/ {4}<types>[\s\S]*<\/types>\n/, '') : PACKAGE_XML);
+    write(path.join(after('--output-dir'), 'destructiveChanges/destructiveChanges.xml'), DESTRUCTIVE_XML);
+    break;
+  case 'project convert source':
+    if (scenario.convertFails) {
+      console.error('Error (TypeInferenceError): force-app/x.y: Could not infer a metadata type');
+      process.exitCode = 1;
+      break;
+    }
+    write(path.join(after('--output-dir'), 'package.xml'), PACKAGE_XML);
+    write(path.join(after('--output-dir'), 'classes/Smoke.cls'), 'public class Smoke {}');
+    break;
+  case 'org list metadata':
+    console.log(JSON.stringify({result: (COMPONENTS[after('--metadata-type')] ?? []).map((fullName) => ({fullName}))}));
+    break;
+  case 'data query --use-tooling-api':
+    console.log(JSON.stringify({
+      result: {
+        records: Object.entries(FLOWS).flatMap(([name, {versions, active}]) =>
+          versions.map((number) => ({
+            VersionNumber: number, Status: number === active ? 'Active' : 'Obsolete', Definition: {DeveloperName: name}
+          })))
+      }
+    }));
+    break;
+  case 'project deploy validate':
+  case 'project deploy start':
+    console.log(`Deploy ID: ${DEPLOY_ID}`);
+    break;
+  case 'project deploy report':
+    console.log(args.includes('--json') ? JSON.stringify({status: 0, result}) : `Status: ${result.status}`);
+    break;
+  default:
+    break;
+}

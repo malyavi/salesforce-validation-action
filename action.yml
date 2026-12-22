@@ -35,6 +35,20 @@ inputs:
       secret; it carries a refresh token.
     required: false
     default: ''
+  malyavi-org-id:
+    description: >-
+      The 18-character id of an org connected to Malyavi, instead of a
+      credential. Each request to the org is then signed by Malyavi for this
+      job, which proves what it is with GitHub's identity token. Only a job of
+      a workflow Malyavi publishes is signed for; see the README.
+    required: false
+    default: ''
+  malyavi-stage:
+    description: >-
+      The stage of Malyavi the org is connected to, `production` or `staging`.
+      Only read with `malyavi-org-id`.
+    required: false
+    default: production
   org-alias:
     description: Alias the org is authenticated under for the duration of the run.
     required: false
@@ -171,7 +185,9 @@ inputs:
     required: false
     default: 'true'
   logout:
-    description: Whether to revoke the session and delete the key when the run ends.
+    description: >-
+      Whether to revoke the session and delete the key when the run ends. Not
+      read with `malyavi-org-id`, which has neither.
     required: false
     default: 'true'
   label:
@@ -308,6 +324,8 @@ runs:
         INPUT_CLIENT_ID: ${{ inputs.client-id }}
         INPUT_INSTANCE_URL: ${{ inputs.instance-url }}
         INPUT_AUTH_URL: ${{ inputs.auth-url }}
+        INPUT_MALYAVI_ORG_ID: ${{ inputs.malyavi-org-id }}
+        INPUT_MALYAVI_STAGE: ${{ inputs.malyavi-stage }}
         INPUT_ORG_ALIAS: ${{ inputs.org-alias }}
         INPUT_SOURCE_DIRS: ${{ inputs.source-dirs }}
         INPUT_EXTRA_DIRS: ${{ inputs.extra-dirs }}
@@ -357,9 +375,13 @@ runs:
     # cancelled job, a step timeout — where the key is still on disk, the
     # session is still live, and a validation may still be holding the org's
     # deployment lock.
+    # Through Malyavi there is no key and no session, and only the last of
+    # those to see to, whatever `logout` says.
     - name: Clean up the credential
-      if: ${{ always() && inputs.logout == 'true' }}
+      if: ${{ always() && (inputs.logout == 'true' || inputs.malyavi-org-id != '') }}
       shell: bash
       env:
+        INPUT_MALYAVI_ORG_ID: ${{ inputs.malyavi-org-id }}
+        INPUT_MALYAVI_STAGE: ${{ inputs.malyavi-stage }}
         INPUT_ORG_ALIAS: ${{ inputs.org-alias }}
       run: node "$GITHUB_ACTION_PATH/scripts/cleanup.mjs"

@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
-"""Checks that action.yml is valid YAML and shaped like an action definition.
+"""Checks that action.yml is valid YAML and shaped like an action definition,
+and that the published workflow is one other repositories can call.
 
 The unit tests read action.yml with regular expressions, which is enough to
 catch a missing input mapping but cannot notice that the file no longer parses —
@@ -12,6 +13,28 @@ import sys
 import yaml
 
 REQUIRED_TOP_LEVEL = ("name", "description", "runs")
+WORKFLOW = ".github/workflows/validate.yml"
+
+
+def workflow_problems() -> list:
+    """What would stop the published workflow being called, or loosen what each job may do."""
+    with open(WORKFLOW, encoding="utf-8") as handle:
+        workflow = yaml.safe_load(handle)
+
+    problems = []
+    # YAML 1.1 reads the bare key `on` as the boolean true.
+    if list(workflow.get(True) or {}) != ["workflow_call"]:
+        problems.append("%s must run by `workflow_call` alone." % WORKFLOW)
+    if workflow.get("permissions") != {}:
+        problems.append("%s must give its jobs no permission by default." % WORKFLOW)
+    expected = {
+        "lwc-tests": {"contents": "read"},
+        "validate": {"contents": "write", "pull-requests": "write", "id-token": "write"},
+    }
+    granted = {name: job.get("permissions") for name, job in (workflow.get("jobs") or {}).items()}
+    if granted != expected:
+        problems.append("%s grants %r; expected %r." % (WORKFLOW, granted, expected))
+    return problems
 
 
 def main() -> int:
@@ -66,11 +89,13 @@ def main() -> int:
         if not isinstance(spec, dict) or not spec.get("value"):
             problems.append("The `%s` output has no `value`." % name)
 
+    problems.extend(workflow_problems())
+
     for problem in problems:
         print("::error::%s" % problem)
     if problems:
         return 1
-    print("action.yml parses and is shaped like a composite action definition.")
+    print("action.yml and the published workflow parse and are shaped as GitHub and their callers need.")
     return 0
 
 

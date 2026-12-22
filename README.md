@@ -107,6 +107,90 @@ cost about thirty-five requests. A reading that fails is tried again; after five
 in a row, or once `wait-minutes` has passed, the run cancels the validation and
 fails.
 
+## Without an org login: validating through Malyavi
+
+An org connected to Malyavi can be validated against with nothing stored in the
+repository: no key, no connected app, no secret. Call the published workflow
+from one of your own, on the pull requests into the branch registered with
+Malyavi:
+
+```yaml
+name: Validate
+on:
+  pull_request:
+    branches: [main]
+
+jobs:
+  malyavi:
+    permissions:
+      contents: write        # a passing validation is recorded as a tag
+      pull-requests: write   # the result is a comment
+      id-token: write        # the job proves to Malyavi which workflow it is
+    uses: malyavi/salesforce-validation-action/.github/workflows/validate.yml@v2.6.0
+    with:
+      org-id: 00Dxx0000001gERAAY
+```
+
+| Input | Default | What it does |
+| --- | --- | --- |
+| `org-id` | — | The org's 18-character id. This repository must be registered with Malyavi for it. |
+| `source-dirs` | `force-app` | The package directories. |
+| `api-version` | `68.0` | Used only to write a project file for a repository that has none. |
+| `stage` | `production` | The stage of Malyavi the org is connected to: `production` or `staging`. |
+
+It runs the repository's Lightning Web Component tests, when it has a Jest
+runner, validates the delta at `RunLocalTests`, records a passing run for a
+quick deploy, and leaves one comment. The check is named after both jobs, as in
+`malyavi / Validate against the org`; that is the name for a branch protection
+rule to require.
+
+- **Name the release in full.** Malyavi signs for the releases it accepts, by
+  their exact tag: `@v2`, a branch or a commit is refused.
+- **A copy of the workflow is refused**, edited or not. So is a pull request
+  from a fork, which GitHub gives no identity token.
+- **A newer commit cancels the run in progress**, and that cancels its
+  validation in the org.
+
+### How it reaches the org
+
+With `malyavi-org-id` in place of a credential, which is what the workflow
+passes, the action builds the package with the CLI and makes every call to the
+org itself. For each one it shows Malyavi the identity token GitHub signs for
+the job, and is answered an access token and a proof
+([DPoP](https://www.rfc-editor.org/rfc/rfc9449)) good for one request within a
+few minutes. The package goes from the runner to Salesforce; Malyavi never sees
+it. What is decided around those calls — the delta, the pruning, the flows, the
+test level, the report, the record — is the same code in both modes.
+
+A refusal by Malyavi is the run's failure, in Malyavi's own words. A proof that
+expired, a cap on requests and a lost connection are tried again, each time with
+a new proof. The one request that is not repeated is an upload whose connection
+was lost, since the org may have received it.
+
+The input also works in a workflow of your own, but Malyavi does not sign for
+one: it is there for the published workflow.
+
+### What keeps the token safe
+
+A proof is good for a real deployment as much as for a check, so the workflow is
+built on the assumption that the pull request is hostile:
+
+- **The pull request's code never runs where a proof can be asked for.** Package
+  scripts and Jest tests run in a job with `contents: read` and nothing else. Its
+  result reaches the comment as data, cut to size and escaped.
+- **The deployment is always check-only.** The option is written in the code, and
+  no input reaches it.
+- **Malyavi's address is not an input.** It comes from a list in the code, so a
+  pull request cannot have the identity token sent somewhere else.
+- **Commands the action runs do not see the job's tokens**, and the CLI is
+  installed from an empty directory, where the repository's `.npmrc` does not
+  apply.
+- **The package holds only the repository's files.** A symbolic link, a source
+  directory or a `replaceWithFile` that leads outside the checkout stops the run.
+- **The access token is masked, held in memory and left alone.** The run never
+  logs out or revokes it: it is the org's own connection to Malyavi, which other
+  work uses too.
+
 ## Validating what the next deployment will carry
 
 A deployment builds its delta from the tag it moves to each commit it reaches
@@ -261,8 +345,9 @@ Worth knowing:
 
 ### The credential
 
-Either the JWT bearer flow or an sfdx auth URL. An incomplete credential is
-refused by name, before anything is installed.
+The JWT bearer flow, an sfdx auth URL, or an org connected to Malyavi. An
+incomplete credential is refused by name, before anything is installed, and so is
+a credential passed together with `malyavi-org-id`.
 
 | Input | Default | What it does |
 | --- | --- | --- |
@@ -271,6 +356,8 @@ refused by name, before anything is installed.
 | `client-id` | — | Consumer key of the connected app. |
 | `instance-url` | `https://login.salesforce.com` | `https://test.salesforce.com` for a sandbox. |
 | `auth-url` | — | An sfdx auth URL instead of the three above. |
+| `malyavi-org-id` | — | The 18-character id of an org connected to Malyavi, instead of a credential. For the published workflow; see above. |
+| `malyavi-stage` | `production` | The stage of Malyavi the org is connected to: `production` or `staging`. |
 | `org-alias` | `validation-target` | Alias for the duration of the run; also names the key file, so two orgs in one job do not collide. |
 
 ### The scope
@@ -302,7 +389,7 @@ refused by name, before anything is installed.
 | `install-toolchain` | `true` | Installs the CLI and sfdx-git-delta. Off for a repository that pins them. |
 | `sf-cli-version`, `sgd-version` | `latest` | Versions to install. |
 | `skip-if-superseded` | `true` | Stand down when a newer commit has landed, or the pull request closed. |
-| `logout` | `true` | Revoke the session and delete the key when the run ends. |
+| `logout` | `true` | Revoke the session and delete the key when the run ends. Nothing to do with `malyavi-org-id`, where there is no session of the run's own. |
 | `label` | `PR Validation` | How the check names itself. |
 | `environment` | — | What the org is called, for the messages — and for the validation record's name, so use the deploy action's value for the same org. |
 | `record-validation` | `false` | Record a passing run as `ci/validated/<environment>/<tree>` for the deploy action to promote. Needs `contents: write`. |
@@ -401,7 +488,8 @@ Give every check reporting into one comment the same `comment-tag`:
 - **`pull-requests: write`** for the comment, and `contents: read` — or
   `contents: write` with `record-validation`.
 - **Node 20 or newer**, which every GitHub-hosted runner has.
-- A connected app with the JWT flow enabled, or an sfdx auth URL.
+- A connected app with the JWT flow enabled, an sfdx auth URL, or an org
+  connected to Malyavi.
 
 ## Concurrency
 
@@ -422,7 +510,7 @@ handles the run that goes stale while it waits.
 
 ```bash
 npm test                           # unit suite, no dependencies
-python3 test/check-action-yaml.py  # action.yml parses and maps every input
+python3 test/check-action-yaml.py  # action.yml and the published workflow parse
 test/fixtures/setup.sh /tmp/fix    # a three-branch repository to run against
 ```
 
@@ -431,3 +519,34 @@ gap: everything up to the login is exercised for real in the smoke job,
 including the empty-delta short circuit that has to finish green *without*
 authenticating. What happens inside a check-only deployment is Salesforce's own
 behaviour.
+
+`test/modes.test.mjs` runs the whole script with a credential and through Malyavi
+over the same change, against a stand-in for the CLI and for the network that
+answer from one description of an org (`test/fixtures/org.mjs`), and holds the
+comment, the outputs, the report and the record to be the same.
+
+## Releasing
+
+The published workflow names this action by its own release tag, so the two
+always move together:
+
+1. Set the new version in `package.json` and in the `uses:` line of
+   `.github/workflows/validate.yml`; a test fails while they differ. The tag does
+   not exist yet, so the workflow cannot be run from the branch.
+2. Merge, then publish a release with that tag from `main`. **Keep immutable
+   releases on** in the repository's settings: Malyavi trusts a tag to mean the
+   code it was given for.
+3. Add the tag to the releases Malyavi accepts. Until then every run of it is
+   refused.
+4. Move the `v2` tag, which callers with a credential follow.
+
+### Withdrawing a release
+
+A release with a fault in it is withdrawn at Malyavi, not here. Take its tag off
+the list of accepted releases and deploy that: from then on every request from a
+run of it is refused, the ones in progress included, and callers see the refusal
+as the reason their check failed. Do it before publishing the fix if the fault
+could expose a token. Then release the fix under a new version and have callers
+change the tag they name. An immutable release cannot be edited, and a deleted
+one's tag cannot be used again, so do not try to repair it in place; mark it as
+withdrawn in its notes.

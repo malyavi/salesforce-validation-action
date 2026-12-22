@@ -1,0 +1,454 @@
+name: Malyavi validate
+
+# The workflow a repository connected to Malyavi calls to validate its pull
+# requests against its org: a check-only deployment, so nothing is saved, with
+# the result as this check's conclusion and as one comment on the pull request.
+#
+#   jobs:
+#     malyavi:
+#       permissions:
+#         contents: write
+#         pull-requests: write
+#         id-token: write
+#       uses: malyavi/salesforce-validation-action/.github/workflows/validate.yml@<release>
+#       with:
+#         org-id: 00D...
+#
+# **It is published because the caller's copy cannot be trusted.** A proof
+# Malyavi signs is good for a real deployment as much as for a check, so what
+# is sent has to be decided by a file the pull request cannot edit. Malyavi
+# signs for jobs of this file alone, at the releases it accepts, which GitHub's
+# identity token names. Three rules keep that worth something:
+#
+#  1. **No job here both runs the repository's code and can ask for a proof.**
+#     Package scripts and Jest tests run in `lwc-tests`, which has no
+#     `id-token` permission. `validate` has it, and only reads the repository.
+#  2. **No input decides more than what to validate.** None of them reaches
+#     `checkOnly`, the address of the org or of Malyavi, or a command. Each is
+#     handed over as data, never written into a script.
+#  3. **Everything it runs is named exactly.** Other actions by commit, this
+#     repository's own by the release this file is part of, the CLI and its
+#     plugin by version.
+on:
+  workflow_call:
+    inputs:
+      org-id:
+        description: The 18-character id of the Salesforce org, which must have this repository registered with Malyavi.
+        type: string
+        required: true
+      source-dirs:
+        description: The package directories, comma- or newline-separated.
+        type: string
+        required: false
+        default: force-app
+      api-version:
+        description: The API version of the project file written for a repository that has none.
+        type: string
+        required: false
+        default: '68.0'
+      stage:
+        description: The stage of Malyavi the org is connected to, `production` or `staging`.
+        type: string
+        required: false
+        default: production
+
+permissions: { }
+
+# Named unlike anything a calling workflow is likely to use: two groups of one
+# name, one inside the other, cancel each other.
+concurrency:
+  group: malyavi-published-validate-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  # The repository's own Lightning Web Component tests, when it has a Jest
+  # runner. **This job runs code the pull request can change**, so it can ask
+  # for nothing and write nothing, and what it answers is read as data.
+  lwc-tests:
+    name: LWC tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      result: ${{ steps.result.outputs.result }}
+    steps:
+      - name: Check out the pull request
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Decide whether the LWC suite can run
+        id: lwc
+        run: |
+          if [ -f package.json ] && grep -Eq '"(@salesforce/)?sfdx-lwc-jest"|"jest"' package.json; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "No package.json naming a Jest runner, so there is no LWC suite to run."
+          fi
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: steps.lwc.outputs.present == 'true'
+        with:
+          node-version: lts/*
+          package-manager-cache: false
+
+      # `npm ci` wants a lockfile and refuses a repository without one, so the
+      # install follows what the repository holds.
+      - name: Run the LWC unit tests
+        id: jest
+        if: steps.lwc.outputs.present == 'true'
+        uses: malyavi/salesforce-jest-action@fd637c53bb815ef8858b088fb8e3b37bc3eb1ac6 # v1.1.0
+        continue-on-error: true
+        with:
+          label: Malyavi LWC tests
+          comment: 'false'
+          results-file: jest-results.json
+          install-command: ${{ hashFiles('package-lock.json') != '' && 'npm ci' || 'npm install --no-audit --no-fund' }}
+          paths: |
+            **/lwc/**
+            package.json
+            package-lock.json
+            jest.config.js
+
+      # The outcome, and the failures cut down to what the comment shows.
+      - name: Hand over the result
+        id: result
+        env:
+          PRESENT: ${{ steps.lwc.outputs.present }}
+          OUTCOME: ${{ steps.jest.outputs.outcome }}
+          TOTAL: ${{ steps.jest.outputs.tests-total }}
+          FAILED: ${{ steps.jest.outputs.tests-failed }}
+        run: |
+          node - <<'LWC'
+          const fs = require('fs');
+          const env = process.env;
+          const result = {
+            ran: env.PRESENT === 'true',
+            outcome: env.OUTCOME || 'failed',
+            total: Number(env.TOTAL || 0),
+            failed: Number(env.FAILED || 0),
+            failures: []
+          };
+          if (result.ran && result.outcome !== 'passed' && result.outcome !== 'skipped') {
+            try {
+              const report = JSON.parse(fs.readFileSync('jest-results.json', 'utf8'));
+              for (const suite of report.testResults || []) {
+                for (const test of suite.assertionResults || []) {
+                  if (test.status === 'failed' && result.failures.length < 25) {
+                    result.failures.push({
+                      name: ('LWC Jest: ' + (suite.name || '').replace(process.cwd() + '/', '')).slice(0, 300),
+                      method: String(test.fullName || test.title || '').slice(0, 300),
+                      message: String((test.failureMessages || [''])[0] || '').split('\n')[0].slice(0, 500)
+                    });
+                  }
+                }
+              }
+            } catch {
+              // No report to read: the comment points at the log instead.
+            }
+          }
+          fs.appendFileSync(env.GITHUB_OUTPUT, 'result=' + JSON.stringify(result) + '\n');
+          LWC
+
+  # The validation. **This job can ask Malyavi for a signed request**, so it
+  # installs nothing the repository names and runs nothing the repository
+  # holds: it reads the source, builds a package from it and sends that.
+  validate:
+    name: Validate against the org
+    needs: lwc-tests
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    permissions:
+      # A passing validation is recorded as a tag for the deployment to promote.
+      contents: write
+      pull-requests: write
+      id-token: write
+    steps:
+      # Before the checkout, and with no cache: a cache is shared with jobs
+      # that run the pull request's code.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: lts/*
+          package-manager-cache: false
+
+      - name: Check out the pull request
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # The Salesforce CLI refuses a directory without sfdx-project.json.
+      # Malyavi commits one when it sets a repository up; this covers one whose
+      # project file is missing, without touching a file that is there.
+      - name: Make sure this is a Salesforce DX project
+        env:
+          SOURCE_DIRS: ${{ inputs.source-dirs }}
+          API_VERSION: ${{ inputs.api-version }}
+        run: |
+          node - <<'PROJECT'
+          const fs = require('fs');
+          const dirs = process.env.SOURCE_DIRS.split(/[,\n]/).map((dir) => dir.trim()).filter(Boolean);
+          const project = {
+            packageDirectories: dirs.map((path, index) => ({path, default: index === 0})),
+            sfdcLoginUrl: 'https://login.salesforce.com',
+            sourceApiVersion: process.env.API_VERSION
+          };
+          try {
+            fs.writeFileSync('sfdx-project.json', JSON.stringify(project, null, 2) + '\n', {flag: 'wx'});
+            console.log('Wrote a minimal sfdx-project.json; commit one to the repository to keep it.');
+          } catch (thrown) {
+            if (thrown.code !== 'EEXIST') {
+              throw thrown;
+            }
+          }
+          PROJECT
+
+      # `continue-on-error`, so the result can be reported before the check goes
+      # red; the last step is what fails it. `comment: false` because the comment
+      # this pull request gets is the one below.
+      #
+      # `environment` names the validation record and the deployment's anchor, so
+      # it has to be what the deploy workflow calls the same org: the branch.
+      # The local tests run whatever the deployment asks for, which is what lets
+      # it promote this run.
+      #
+      # The report goes outside the checkout, where the pull request cannot have
+      # left a file of that name.
+      - name: Validate the changed metadata
+        id: validate
+        uses: malyavi/salesforce-validation-action@v2.6.0
+        continue-on-error: true
+        with:
+          malyavi-org-id: ${{ inputs.org-id }}
+          malyavi-stage: ${{ inputs.stage }}
+          source-dirs: ${{ inputs.source-dirs }}
+          test-level: RunLocalTests
+          wait-minutes: '120'
+          environment: ${{ github.base_ref }}
+          diff-from-anchor: 'true'
+          record-validation: 'true'
+          json-report: ${{ runner.temp }}/malyavi-validation.json
+          comment: 'false'
+          label: Malyavi validation
+          sf-cli-version: 2.162.7
+          sgd-version: 6.45.1
+
+      # One comment per pull request, replaced on every run, found by the marker
+      # on its first line and by its author, this workflow's own token. Written
+      # for the person reading the pull request, with the org's structured answer
+      # folded away under it as a fenced ```malyavi-check-result block, which is
+      # what the org's AI chat reads when it is asked to fix a failed validation.
+      #
+      # **The org reads that block, so its format is a contract**: the marker, the
+      # fence, `run_id` and `head_sha` first, and nothing inside that could close
+      # the block early. Every workflow in a repository posts as the same author,
+      # so the org takes a block only from a run whose "Validate against the org"
+      # job is among the checks on the pull request's head — the commit named
+      # here, not the merge commit that is checked out.
+      #
+      # What the org, a test and the LWC job say is quoted so that it cannot
+      # change the comment's shape: above the block a message is one line with its
+      # pipes, backticks and angle brackets escaped, and in the block every
+      # backtick and line separator is a \u escape of the JSON.
+      - name: Report the result on the pull request
+        id: report
+        if: ${{ !cancelled() }}
+        working-directory: ${{ runner.temp }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          BRANCH: ${{ github.base_ref }}
+          OUTCOME: ${{ steps.validate.outputs.outcome }}
+          LWC_JOB: ${{ needs.lwc-tests.result }}
+          LWC_RESULT: ${{ needs.lwc-tests.outputs.result }}
+          COMPONENTS: ${{ steps.validate.outputs.components }}
+          DELETIONS: ${{ steps.validate.outputs.deletions }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          RUN_ID: ${{ github.run_id }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          node - <<'JS'
+          const fs = require('fs');
+          const env = process.env;
+          // The most a comment may hold is 65,536 characters.
+          const MAX_COMMENT = 60000;
+
+          // The action writes the org's own answer here. When it never got that
+          // far there is no file, and the block still has to be valid for the
+          // org to read it. The verdict is the action's outcome, whatever the
+          // file says.
+          let summary;
+          try {
+            summary = JSON.parse(fs.readFileSync('malyavi-validation.json', 'utf8'));
+          } catch {
+            summary = {
+              status: 'failed',
+              message: 'The validation did not produce a result; read the workflow run log.',
+              errors: [], tests: [], coverage: []
+            };
+          }
+          if (env.OUTCOME === 'skipped') {
+            summary = {status: 'passed', message: null, errors: [], tests: [], coverage: []};
+          } else if (env.OUTCOME !== 'passed') {
+            summary.status = 'failed';
+          }
+          const validationFailed = summary.status !== 'passed';
+
+          // The LWC suite, when the repository has one: a failed test joins the
+          // org's list of test failures so the fenced block reports it too, and
+          // fails the check as a refused validation does. The job that ran it
+          // runs the pull request's code, so its answer is taken field by field.
+          let lwc;
+          try {
+            lwc = JSON.parse(env.LWC_RESULT) || {};
+          } catch {
+            lwc = {};
+          }
+          if (env.LWC_JOB !== 'success' || typeof lwc.ran !== 'boolean') {
+            lwc = {ran: true, outcome: 'failed'};
+          }
+          const lwcFailed = lwc.ran && lwc.outcome !== 'passed' && lwc.outcome !== 'skipped';
+          let lwcFailures = [];
+          if (lwcFailed) {
+            lwcFailures = (Array.isArray(lwc.failures) ? lwc.failures : []).slice(0, 25).map((test) => ({
+              name: String(test?.name ?? '').slice(0, 300),
+              method: String(test?.method ?? '').slice(0, 300),
+              message: String(test?.message ?? '').slice(0, 500)
+            }));
+            if (!lwcFailures.length) {
+              lwcFailures.push({name: 'LWC Jest', method: '', message: 'The suite failed; read the workflow run log.'});
+            }
+            summary.status = 'failed';
+            summary.tests = [...summary.tests, ...lwcFailures];
+          }
+          const ok = summary.status === 'passed';
+
+          // One line of a message: a line break or a line separator would end
+          // the table row, the quote or the list item it is written into.
+          const oneLine = (value) => String(value ?? '').replace(/\r\n|[\r\n\u0085\u2028\u2029]/g, ' ').trim();
+          // Plain text in a table cell, a quote or a list item: backslashes,
+          // backticks and pipes escaped and an angle bracket an entity, so a
+          // message can neither end its cell, open a code span or a fence, nor
+          // be read as HTML that hides the rest of the comment.
+          const text = (value) => oneLine(value).replace(/[\\`|]/g, '\\$&').replace(/</g, '&lt;');
+          // A code span around a name, its delimiter one backtick longer than
+          // any run of backticks inside it, so a name holding some stays one
+          // span. Pipes are escaped there too: a table splits its row first.
+          const code = (value) => {
+            const body = oneLine(value).replace(/\|/g, '\\|');
+            if (body === '') {
+              return '';
+            }
+            const ticks = '`'.repeat(Math.max(0, ...(body.match(/`+/g) || []).map((run) => run.length)) + 1);
+            const pad = body.startsWith('`') || body.endsWith('`') ? ' ' : '';
+            return ticks + pad + body + pad + ticks;
+          };
+          const plural = (n, word) => n + ' ' + word + (n === 1 ? '' : 's');
+          const count = (value) => (Number.isFinite(Number(value)) ? Number(value) : 0);
+
+          const compose = (summary) => {
+            const scope = env.COMPONENTS === '' && env.DELETIONS === ''
+              ? ''
+              : ' Validated ' + plural(Number(env.COMPONENTS || 0), 'component') +
+                (Number(env.DELETIONS || 0) ? ' and ' + plural(Number(env.DELETIONS), 'deletion') : '') +
+                ' against the org as a check-only deployment' +
+                (env.HEAD_SHA ? ' of `' + env.HEAD_SHA.slice(0, 7) + '`' : '') + '.';
+            const lines = [
+              '<!-- malyavi-pipeline -->',
+              '### ' + (ok ? ':white_check_mark: Malyavi validation passed' : ':x: Malyavi validation failed') +
+                ' (' + text(env.BRANCH) + ')',
+              '',
+              (ok
+                ? 'Nothing was saved to the org.' + scope + ' The changes go live by themselves once this pull request merges.'
+                : validationFailed
+                  ? 'Nothing was saved to the org.' + scope +
+                    ' The AI assistant that proposed these changes is asked to correct them on this branch; a' +
+                    ' corrected commit runs this check again.'
+                  : 'The metadata validated, but the LWC suite failed. Nothing was saved to the org.' + scope) +
+              ' [Open the run](' + env.RUN_URL + ').'
+            ];
+            if (!ok && summary.message) {
+              // What stopped the run, when it was stopped before the org had an answer.
+              lines.push('', '> ' + text(String(summary.message).split('\n')[0]));
+            }
+            if (lwc.ran) {
+              lines.push('', '#### LWC tests: ' + (lwc.outcome === 'skipped'
+                ? 'skipped, nothing under lwc/ or the Jest configuration changed'
+                : lwcFailed
+                  ? plural(count(lwc.failed) || lwcFailures.length, 'failure') + ' of ' + plural(count(lwc.total), 'test') +
+                    '. A component is for a person to fix: the assistant does not change Lightning Web Components.'
+                  : 'passed, ' + plural(count(lwc.total), 'test')));
+            }
+            if (summary.errors.length) {
+              lines.push('', '#### ' + plural(summary.errors.length, 'component error'), '',
+                '| Component | Type | Line | Problem |', '| --- | --- | --- | --- |',
+                ...summary.errors.map((e) => '| ' + code(e.component) + ' | ' + text(e.type) + ' | ' +
+                  text(e.line) + ' | ' + text(e.problem) + ' |'));
+            }
+            if (summary.tests.length) {
+              lines.push('', '#### ' + plural(summary.tests.length, 'test failure'), '',
+                '| Test | Message |', '| --- | --- |',
+                ...summary.tests.map((t) => '| ' + code(String(t.name ?? '') + (t.method ? '.' + t.method : '')) +
+                  ' | ' + text(t.message) + ' |'));
+            }
+            if (summary.coverage.length) {
+              lines.push('', '#### ' + plural(summary.coverage.length, 'coverage warning'), '',
+                ...summary.coverage.map((c) => '- ' + text(c)));
+            }
+            // The run and the commit first, so the org can tie the result to the
+            // check it came from; then the org's own answer.
+            const result = {run_id: env.RUN_ID || null, head_sha: env.HEAD_SHA || null};
+            for (const [key, value] of Object.entries(summary)) {
+              if (!(key in result)) {
+                result[key] = value;
+              }
+            }
+            // A JSON string may hold a backtick and the line separators U+0085,
+            // U+2028 and U+2029 as they are; as \u escapes they are the same
+            // string to the org, and the block holds no backtick but its fences.
+            const block = JSON.stringify(result, null, 2)
+              .replace(/[`\u0085\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
+            lines.push('', '<details><summary>Result for Malyavi AI Automation</summary>', '',
+              'The org reads this block to hand a failed validation to its AI assistant.', '',
+              '```malyavi-check-result', block, '```', '', '</details>', '');
+            return lines.join('\n');
+          };
+
+          // A result too long to post is one nobody reads: the stack traces go
+          // first, then the later half of each list, until the comment fits.
+          let comment = compose(summary);
+          if (comment.length > MAX_COMMENT) {
+            summary = {...summary, tests: summary.tests.map((test) => ({...test, stackTrace: null}))};
+            comment = compose(summary);
+          }
+          const longest = () => Math.max(summary.errors.length, summary.tests.length, summary.coverage.length);
+          while (comment.length > MAX_COMMENT && longest() > 1) {
+            const half = (list) => list.slice(0, Math.ceil(list.length / 2));
+            summary = {
+              ...summary,
+              errors: half(summary.errors), tests: half(summary.tests), coverage: half(summary.coverage)
+            };
+            comment = compose(summary);
+          }
+          fs.writeFileSync('malyavi-comment.md', comment);
+          fs.appendFileSync(env.GITHUB_STEP_SUMMARY, comment);
+          fs.appendFileSync(env.GITHUB_OUTPUT, 'verdict=' + (ok ? 'passed' : 'failed') + '\n');
+          JS
+          EXISTING=$(gh api "repos/$REPOSITORY/issues/$PR/comments" --paginate --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- malyavi-pipeline -->"))) | .id' | head -n 1)
+          if [ -n "$EXISTING" ]; then
+            gh api --method PATCH "repos/$REPOSITORY/issues/comments/$EXISTING" -F body=@malyavi-comment.md > /dev/null
+          else
+            gh api --method POST "repos/$REPOSITORY/issues/$PR/comments" -F body=@malyavi-comment.md > /dev/null
+          fi
+
+      # Anything but a pass fails the check, a result that never came included.
+      - name: Fail the check unless everything passed
+        if: ${{ !cancelled() && steps.report.outputs.verdict != 'passed' }}
+        run: |
+          echo "The validation against the org or the LWC suite failed; the pull request comment carries the detail."
+          exit 1
