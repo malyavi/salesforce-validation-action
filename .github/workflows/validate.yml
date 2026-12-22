@@ -298,6 +298,10 @@ jobs:
             summary.status = 'failed';
           }
           const validationFailed = summary.status !== 'passed';
+          // Malyavi declined the run or could not be asked, so the changes were
+          // not judged and no new commit is the remedy. The action marks it, and
+          // the mark goes into the block for the org to tell the two apart.
+          const refused = validationFailed && Boolean(summary.refusal);
 
           // The LWC suite, when the repository has one: a failed test joins the
           // org's list of test failures so the fenced block reports it too, and
@@ -360,12 +364,17 @@ jobs:
                 (env.HEAD_SHA ? ' of `' + env.HEAD_SHA.slice(0, 7) + '`' : '') + '.';
             const lines = [
               '<!-- malyavi-pipeline -->',
-              '### ' + (ok ? ':white_check_mark: Malyavi validation passed' : ':x: Malyavi validation failed') +
+              '### ' + (ok
+                ? ':white_check_mark: Malyavi validation passed'
+                : refused ? ':x: Malyavi did not run this validation' : ':x: Malyavi validation failed') +
                 ' (' + text(env.BRANCH) + ')',
               '',
               (ok
                 ? 'Nothing was saved to the org.' + scope + ' The changes go live by themselves once this pull request merges.'
-                : validationFailed
+                : refused
+                  ? 'Nothing was saved to the org. This says nothing about the changes, and a new commit will not' +
+                    ' solve it: run this check again once the reason below is settled.'
+                  : validationFailed
                   ? 'Nothing was saved to the org.' + scope +
                     ' The AI assistant that proposed these changes is asked to correct them on this branch; a' +
                     ' corrected commit runs this check again.'

@@ -162,7 +162,10 @@ few minutes. The package goes from the runner to Salesforce; Malyavi never sees
 it. What is decided around those calls — the delta, the pruning, the flows, the
 test level, the report, the record — is the same code in both modes.
 
-A refusal by Malyavi is the run's failure, in Malyavi's own words. A proof that
+A refusal by Malyavi is the run's failure, in Malyavi's own words, and is marked
+as one: the comment says that Malyavi did not run the validation, and the
+structured result carries the refusal's code as `refusal`, so that nothing sets
+out to correct changes that were never judged. A proof that
 expired, a cap on requests and a lost connection are tried again, each time with
 a new proof. The one request that is not repeated is an upload whose connection
 was lost, since the org may have received it.
@@ -186,7 +189,8 @@ built on the assumption that the pull request is hostile:
   installed from an empty directory, where the repository's `.npmrc` does not
   apply.
 - **The package holds only the repository's files.** A symbolic link, a source
-  directory or a `replaceWithFile` that leads outside the checkout stops the run.
+  directory or a `replaceWithFile` that leads outside the checkout stops the run,
+  and so does an `sfdx-project.json` that cannot be read.
 - **The access token is masked, held in memory and left alone.** The run never
   logs out or revokes it: it is the org's own connection to Malyavi, which other
   work uses too.
@@ -470,6 +474,9 @@ colour codes removed, so a consumer still has something to act on:
 Before this the file said only that the deployment did not succeed, with no
 component named, and the pipeline that hands failures to whatever will fix them
 had nothing to hand over.
+
+**A run Malyavi refused** also has a `refusal`, the code of the reason, such as
+`repository_not_registered`. No other result has the key.
 
 ## The shared comment
 

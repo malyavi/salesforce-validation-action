@@ -168,6 +168,7 @@ describe('a validation, with a credential and through Malyavi', () => {
     const result = await run(THROUGH_MALYAVI, {convertFails: true});
     assert.equal(result.code, 1);
     assert.match(result.report.message, /^Error \(TypeInferenceError\)/);
+    assert.equal('refusal' in result.report, false, 'A failure of the changes is not a refusal.');
     assert.deepEqual(toOrg(result, 'POST'), []);
   });
 });
@@ -253,6 +254,7 @@ describe('a run Malyavi or Salesforce turns down', () => {
     assert.ok(result.printed.includes(`::error::${NOT_REGISTERED.message}\n`));
     assert.ok(comments(result)[0].includes(NOT_REGISTERED.message));
     assert.equal(result.report.message, NOT_REGISTERED.message);
+    assert.equal(result.report.refusal, NOT_REGISTERED.error);
     assert.equal(result.log.filter((entry) => entry.malyavi).length, 1);
     assert.equal(cli(result).includes('project convert source'), false, 'Nothing is built for a run that is turned down.');
   });
@@ -267,6 +269,7 @@ describe('a run Malyavi or Salesforce turns down', () => {
     assert.equal(result.log.filter((entry) => entry.ask?.operation === 'status').length, 1);
     assert.equal(toOrg(result, 'PATCH').length, 1, 'The validation nobody can follow is cancelled.');
     assert.equal(result.report.message, stopped.message);
+    assert.equal(result.report.refusal, stopped.error);
   });
 
   it('keeps the deletions when the org could not be asked about them', async () => {

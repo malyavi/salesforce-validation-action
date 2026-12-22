@@ -260,15 +260,16 @@ async function validate(delta) {
  *
  * @param {string|undefined} deployId The deployment's job id
  * @param {string|null} [reason] What to say of a failed run whose report carries no message of its own
+ * @param {string|null} [refusal] The code of Malyavi's refusal, when that is what stopped the run
  * @return {Promise<void>}
  */
-async function writeJsonReport(deployId, reason = null) {
+async function writeJsonReport(deployId, reason = null, refusal = null) {
   if (!config.jsonReport) {
     return;
   }
 
   const report = await org.fetchReport(deployId);
-  const detail = deployFailureDetail(report, {fallbackMessage: reason});
+  const detail = deployFailureDetail(report, {fallbackMessage: reason, refusal});
   try {
     await writeFile(config.jsonReport, `${JSON.stringify(detail, null, 2)}\n`, 'utf8');
     console.log(`Wrote the deployment report to ${config.jsonReport}.`);
@@ -337,7 +338,7 @@ try {
   error(failureMessage(thrown));
   if (config?.malyavi && (isRefused || thrown instanceof ConfigError)) {
     // Written without a job id: what a caller has to act on is the refusal.
-    await writeJsonReport(undefined, thrown.message);
+    await writeJsonReport(undefined, thrown.message, isRefused ? thrown.code : null);
     await summary(renderRefusal(config, thrown.message));
   }
   if (!commented) {

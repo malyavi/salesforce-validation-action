@@ -70,6 +70,23 @@ describe('requireContained', () => {
     }
   });
 
+  it('reads the project file as the CLI does, a byte-order mark and all', async () => {
+    const outside = {replacements: [{filename: 'force-app/a.txt', stringToReplace: 'a', replaceWithFile: '/etc/passwd'}]};
+    writeFileSync(join(root, 'sfdx-project.json'), `\uFEFF\n${JSON.stringify(outside)}\n`);
+    await refuses(CONFIG, /`replaceWithFile`.*`\/etc\/passwd`/);
+    writeFileSync(join(root, 'sfdx-project.json'), '\uFEFF{"packageDirectories": []}');
+    await requireContained(CONFIG);
+    writeFileSync(join(root, 'sfdx-project.json'), `{"__proto__": ${JSON.stringify(outside)}}`);
+    await refuses(CONFIG, /`replaceWithFile`/);
+  });
+
+  it('refuses a project file it cannot read, rather than taking it for one without replacements', async () => {
+    writeFileSync(join(root, 'sfdx-project.json'), '{"replacements": [');
+    await refuses(CONFIG, /`sfdx-project\.json` could not be read/);
+    rmSync(join(root, 'sfdx-project.json'));
+    await refuses(CONFIG, /`sfdx-project\.json` could not be read/);
+  });
+
   it('refuses a source directory outside, and leaves a missing one inside to the CLI', async () => {
     await refuses({sourceDirs: ['..'], extraDirs: []}, /source directory `\.\.`/);
     await refuses({sourceDirs: ['force-app'], extraDirs: ['/etc']}, /source directory `\/etc`/);

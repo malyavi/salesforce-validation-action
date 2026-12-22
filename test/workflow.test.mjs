@@ -227,6 +227,22 @@ describe('the comment the published workflow writes', () => {
     assert.equal(result.head_sha, HEAD_SHA);
   });
 
+  it('tells a run Malyavi refused from one that failed, in the block and in words', () => {
+    const refused = {...RESULT, refusal: 'repository_not_registered', message: 'This repository is not registered.'};
+    const {comment, result, verdict} = report(refused, {COMPONENTS: '', DELETIONS: ''});
+    assert.equal(verdict, 'verdict=failed');
+    assert.equal(result.refusal, 'repository_not_registered');
+    assert.equal(result.status, 'failed');
+    assert.ok(comment.includes('### :x: Malyavi did not run this validation (main)'));
+    assert.ok(comment.includes('> This repository is not registered.'));
+    assert.doesNotMatch(comment, /AI assistant that proposed|Validated \d/);
+    assert.doesNotMatch(report(refused).comment, /AI assistant that proposed|Validated \d/);
+
+    const failed = report(RESULT);
+    assert.equal('refusal' in failed.result, false);
+    assert.match(failed.comment, /Malyavi validation failed.*AI assistant that proposed/s);
+  });
+
   it('passes only on a pass: not on a file that says so, nor on a result that never came', () => {
     const passed = {...RESULT, status: 'passed'};
     assert.equal(report(passed).verdict, 'verdict=passed');
