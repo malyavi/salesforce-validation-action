@@ -481,7 +481,9 @@ component named, and the pipeline that hands failures to whatever will fix them
 had nothing to hand over.
 
 **A run Malyavi refused** also has a `refusal`, the code of the reason, such as
-`repository_not_registered`. No other result has the key.
+`repository_not_registered`. So has a run whose workflow file gives an org id or
+an address that is missing or malformed: `malyavi_org_id_invalid` or
+`malyavi_url_invalid`. No other result has the key.
 
 ## The shared comment
 

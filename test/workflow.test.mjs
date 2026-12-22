@@ -240,6 +240,7 @@ describe('the comment the published workflow writes', () => {
     assert.equal(result.status, 'failed');
     assert.ok(comment.includes('### :x: Malyavi did not run this validation (main)'));
     assert.ok(comment.includes('> This repository is not registered.'));
+    assert.match(comment, /correcting them will not solve it/);
     assert.doesNotMatch(comment, /AI assistant that proposed|Validated \d/);
     assert.doesNotMatch(report(refused).comment, /AI assistant that proposed|Validated \d/);
 

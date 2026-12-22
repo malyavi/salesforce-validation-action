@@ -314,13 +314,40 @@ describe('a run Malyavi or Salesforce turns down', () => {
     assert.equal(result.log.some((entry) => entry.malyavi || entry.salesforce), false);
   });
 
-  it('refuses a missing or http address before it asks GitHub for a token', async () => {
-    for (const INPUT_MALYAVI_URL of ['', 'http://malyavi.example']) {
-      const result = await run({...THROUGH_MALYAVI, INPUT_MALYAVI_URL});
+  it('refuses a wrong address or org id before it asks GitHub for a token, and reports it as a refusal', async () => {
+    const wrong = [
+      [{INPUT_MALYAVI_URL: ''}, 'malyavi_url_invalid', /^The `malyavi-url` input is required/],
+      [{INPUT_MALYAVI_URL: 'http://malyavi.example'}, 'malyavi_url_invalid', /^The `malyavi-url` input must be/],
+      [{INPUT_MALYAVI_URL: `${MALYAVI_URL}/`}, 'malyavi_url_invalid', /^The `malyavi-url` input must be/],
+      [{INPUT_MALYAVI_ORG_ID: '00D'}, 'malyavi_org_id_invalid', /^The `malyavi-org-id` input must be/]
+    ];
+    for (const [inputs, refusal, message] of wrong) {
+      const result = await run({...THROUGH_MALYAVI, ...inputs});
       assert.equal(result.code, 1);
-      assert.match(result.printed, /::error::The `malyavi-url` input /);
+      assert.equal(result.outputs.outcome, 'failed');
+      assert.equal(result.report.refusal, refusal);
+      assert.match(result.report.message, message);
+      assert.ok(result.printed.includes(`::error::${result.report.message}\n`));
+      assert.ok(result.summary.includes(result.report.message));
+      assert.ok(comments(result)[0].includes(result.report.message));
       assert.equal(result.log.some((entry) => entry.identity || entry.malyavi || entry.salesforce), false);
     }
+  });
+
+  it('writes that report where any other run would, under the working directory', async () => {
+    const result = await run({
+      ...THROUGH_MALYAVI, INPUT_MALYAVI_URL: '', INPUT_WORKING_DIRECTORY: 'force-app', INPUT_JSON_REPORT: 'refused.json'
+    });
+    const path = join(repo, 'force-app/refused.json');
+    assert.equal(JSON.parse(readFileSync(path, 'utf8')).refusal, 'malyavi_url_invalid');
+    assert.equal(result.outputs['json-report-path'], 'refused.json');
+    rmSync(path);
+  });
+
+  it('leaves a run with a credential of its own as it was: no report of a wrong input', async () => {
+    const result = await run({...WITH_KEY, INPUT_TEST_LEVEL: 'Nonsense'});
+    assert.equal(result.code, 1);
+    assert.equal(result.report, '');
   });
 
   it('stops at a redirect, with nothing sent on or to the org', async () => {
