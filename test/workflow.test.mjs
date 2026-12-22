@@ -94,10 +94,15 @@ describe('the published workflow', () => {
   it('takes these inputs and no others, and writes none of them into a script', () => {
     const inputs = CODE.split(/^ {4}inputs:$/m)[1].split(/^\S/m)[0];
     assert.deepEqual([...inputs.matchAll(/^ {6}([\w-]+):$/gm)].map(([, name]) => name),
-      ['org-id', 'source-dirs', 'api-version', 'stage']);
+      ['org-id', 'malyavi-url', 'source-dirs', 'api-version']);
     const blocks = runBlocks();
     assert.ok(blocks.length >= 5);
     assert.ok(blocks.every((text) => !text.includes('${{')));
+  });
+
+  it('requires Malyavi\'s address and hands it to the action as it came', () => {
+    assert.match(CODE, /^ {6}malyavi-url:\n(?: {8}.*\n)*? {8}required: true$/m);
+    assert.match(job('validate'), /^ {10}malyavi-url: \${{ inputs\.malyavi-url }}$/m);
   });
 
   it('keeps the report outside the checkout, and the names the org looks for', () => {

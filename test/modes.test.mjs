@@ -22,8 +22,10 @@ const WITH_KEY = {
   INPUT_USERNAME: 'ci@example.com',
   INPUT_CLIENT_ID: '3MVG9abc'
 };
+const MALYAVI_URL = 'https://malyavi.example';
 const THROUGH_MALYAVI = {
   INPUT_MALYAVI_ORG_ID: ORG_ID,
+  INPUT_MALYAVI_URL: MALYAVI_URL,
   ACTIONS_ID_TOKEN_REQUEST_URL: 'https://identity.test/token?api-version=2',
   ACTIONS_ID_TOKEN_REQUEST_TOKEN: 'request-token'
 };
@@ -204,8 +206,8 @@ describe('what a run through Malyavi sends', () => {
     assert.ok(proofs.length >= 6);
     assert.equal(new Set(proofs).size, proofs.length);
     const asks = result.log.filter((entry) => entry.malyavi);
-    assert.equal(result.log.filter((entry) => entry.identity === 'malyavi-deployments-production').length, asks.length);
-    assert.ok(asks.every((entry) => entry.malyavi === 'malyavi.com'));
+    assert.equal(result.log.filter((entry) => entry.identity === MALYAVI_URL).length, asks.length);
+    assert.ok(asks.every((entry) => entry.malyavi === 'malyavi.example'));
   });
 
   it('builds the package before it asks for the proof', async () => {
@@ -305,11 +307,36 @@ describe('a run Malyavi or Salesforce turns down', () => {
   });
 
   it('refuses a job without the identity permission before it asks anybody', async () => {
-    const {INPUT_MALYAVI_ORG_ID} = THROUGH_MALYAVI;
-    const result = await run({INPUT_MALYAVI_ORG_ID});
+    const {INPUT_MALYAVI_ORG_ID, INPUT_MALYAVI_URL} = THROUGH_MALYAVI;
+    const result = await run({INPUT_MALYAVI_ORG_ID, INPUT_MALYAVI_URL});
     assert.equal(result.code, 1);
     assert.match(result.report.message, /id-token: write/);
     assert.equal(result.log.some((entry) => entry.malyavi || entry.salesforce), false);
+  });
+
+  it('refuses a missing or http address before it asks GitHub for a token', async () => {
+    for (const INPUT_MALYAVI_URL of ['', 'http://malyavi.example']) {
+      const result = await run({...THROUGH_MALYAVI, INPUT_MALYAVI_URL});
+      assert.equal(result.code, 1);
+      assert.match(result.printed, /::error::The `malyavi-url` input /);
+      assert.equal(result.log.some((entry) => entry.identity || entry.malyavi || entry.salesforce), false);
+    }
+  });
+
+  it('stops at a redirect, with nothing sent on or to the org', async () => {
+    const result = await run(THROUGH_MALYAVI, {redirect: 'https://elsewhere.example/v1/deployments/requests'});
+    assert.equal(result.code, 1);
+    assert.equal(result.report.refusal, 'redirected');
+    assert.deepEqual(result.log.filter((entry) => entry.malyavi).map((entry) => entry.malyavi), ['malyavi.example']);
+    assert.equal(result.log.some((entry) => entry.salesforce), false);
+  });
+
+  it('sends no package and no token to an org address that is not Salesforce\'s', async () => {
+    const result = await run(THROUGH_MALYAVI, {orgUrl: 'https://elsewhere.example'});
+    assert.equal(result.code, 1);
+    assert.equal(result.report.refusal, 'org_address_refused');
+    assert.equal(result.log.filter((entry) => entry.ask?.operation === 'start').length, 1);
+    assert.equal(result.log.some((entry) => entry.salesforce), false);
   });
 });
 

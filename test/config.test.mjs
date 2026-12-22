@@ -626,16 +626,19 @@ describe('cliFailureMessage', () => {
 
 describe('resolveMalyavi', () => {
   const ORG_ID = '00Dxx0000001gERAAY';
+  const ADDRESS = 'https://malyavi.example';
 
-  it('is not in use until an org is named', async () => {
+  it('is not in use until an org is named, whatever the address', async () => {
     withJwt();
+    process.env.INPUT_MALYAVI_URL = 'http://malyavi.example';
     assert.equal((await resolveConfig()).malyavi, null);
   });
 
   it('needs no credential, and holds none', async () => {
     process.env.INPUT_MALYAVI_ORG_ID = ORG_ID;
+    process.env.INPUT_MALYAVI_URL = ADDRESS;
     const config = await resolveConfig();
-    assert.deepEqual(config.malyavi, {orgId: ORG_ID, stage: 'production'});
+    assert.deepEqual(config.malyavi, {orgId: ORG_ID, url: ADDRESS});
     assert.equal(config.jwtKey, undefined);
   });
 
@@ -645,15 +648,22 @@ describe('resolveMalyavi', () => {
     assert.throws(resolveMalyavi, /not both/);
   });
 
-  it('refuses an id that is not an org\'s, and a stage that is an address', () => {
+  it('refuses an id that is not an org\'s', () => {
     for (const id of ['00Dxx0000001gER', '001xx0000001gERAAY', `${ORG_ID}/..`]) {
       process.env.INPUT_MALYAVI_ORG_ID = id;
       assert.throws(resolveMalyavi, /18-character/, id);
     }
+  });
+
+  it('refuses a run without an address by the input\'s name, and one a token must not go to', () => {
     process.env.INPUT_MALYAVI_ORG_ID = ORG_ID;
-    for (const stage of ['https://example.com', 'toString', 'Production']) {
-      process.env.INPUT_MALYAVI_STAGE = stage;
-      assert.throws(resolveMalyavi, /production, staging/, stage);
+    assert.throws(resolveMalyavi, {name: 'ConfigError', message: /`malyavi-url` input is required/});
+    const refused = [
+      'http://malyavi.example', `${ADDRESS}/`, `${ADDRESS}?a=b`, `${ADDRESS}#a`, 'https://user@malyavi.example'
+    ];
+    for (const url of refused) {
+      process.env.INPUT_MALYAVI_URL = url;
+      assert.throws(resolveMalyavi, {name: 'ConfigError', message: /`malyavi-url` input must be an https address/}, url);
     }
   });
 
