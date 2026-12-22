@@ -8,8 +8,10 @@ import {ACCESS_TOKEN, COMPONENTS, DEPLOY_ID, FLOWS, INSTANCE_URL, ORG_ID, RESULT
  *
  * `FAKE_SCENARIO` is JSON: `result`, what the validation ends as; `runs`, how
  * many readings come before the end, -1 for never; `refuse`, an operation to
- * the refusal it gets; `salesforce`, answers to give first, in order, to each
- * operation — a status, `lost`, or `nonce:<value>`.
+ * the refusal it gets; `redirect`, where Malyavi sends every ask instead of
+ * answering it; `orgUrl`, the org's address in its answers; `salesforce`,
+ * answers to give first, in order, to each operation — a status, `lost`, or
+ * `nonce:<value>`.
  */
 const scenario = JSON.parse(process.env.FAKE_SCENARIO || '{}');
 const soon = globalThis.setTimeout;
@@ -46,6 +48,9 @@ globalThis.fetch = async (address, {method = 'GET', headers = {}, body} = {}) =>
 
 function malyavi(url, headers, ask) {
   log({malyavi: new URL(url).host, ask, authorization: headers.Authorization});
+  if (scenario.redirect) {
+    return json(307, {}, {Location: scenario.redirect});
+  }
   const refusal = scenario.refuse?.[ask.operation];
   if (refusal) {
     return json(refusal.status, {error: refusal.error, message: refusal.message});
@@ -61,10 +66,11 @@ function malyavi(url, headers, ask) {
   }
   proofs += 1;
   signedFor = ask.operation;
+  const requests = scenario.orgUrl ? REQUESTS.replace(INSTANCE_URL, scenario.orgUrl) : REQUESTS;
   return json(200, {
     operation: ask.operation,
     method: METHODS[ask.operation],
-    url: ask.deployment_id ? `${REQUESTS}/${ask.deployment_id}` : REQUESTS,
+    url: ask.deployment_id ? `${requests}/${ask.deployment_id}` : requests,
     instance_url: INSTANCE_URL,
     access_token: ACCESS_TOKEN,
     proof: `proof-${proofs}`

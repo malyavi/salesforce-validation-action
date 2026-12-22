@@ -1,6 +1,6 @@
 import {mkdtemp, writeFile}                      from 'node:fs/promises';
 import {tmpdir}                                  from 'node:os';
-import {join}                                    from 'node:path';
+import {join, resolve}                           from 'node:path';
 import {commentConfig, updateCommentSection}     from '../lib/comment.mjs';
 import {resolveConfig, treeList}                 from '../lib/config.mjs';
 import {connectionFor}                           from '../lib/connection.mjs';
@@ -9,7 +9,7 @@ import {error, group, setOutput, summary, warn}  from '../lib/core.mjs';
 import {buildDelta, isEmpty}                     from '../lib/delta.mjs';
 import {pruneDestructive, renderPruned}          from '../lib/destructive.mjs';
 import {renderFlowDeletions, stageFlowDeletions} from '../lib/flows.mjs';
-import {ConfigError, failureMessage}             from '../lib/inputs.mjs';
+import {ConfigError, failureMessage, input}      from '../lib/inputs.mjs';
 import {MalyaviRefusal}                          from '../lib/malyavi.mjs';
 import {renderDeltaSummary}                      from '../lib/manifest.mjs';
 import {recordValidation}                        from '../lib/record.mjs';
@@ -254,30 +254,39 @@ async function validate(delta) {
  * transcript is the only account of what went wrong, and it becomes the
  * result's `message` rather than a line saying the deployment did not succeed.
  *
+ * A run whose configuration was refused has neither a configuration nor a
+ * connection yet, so the path is then read from the inputs, relative to the
+ * working directory as it is for any other run.
+ *
  * Never fatal. The verdict is already decided by the time this runs, and a
  * report that could not be written is a line in the log rather than a red run
  * on top of a red run.
  *
  * @param {string|undefined} deployId The deployment's job id
  * @param {string|null} [reason] What to say of a failed run whose report carries no message of its own
- * @param {string|null} [refusal] The code of Malyavi's refusal, when that is what stopped the run
+ * @param {string|null} [refusal] The code of the refusal, when that is what stopped the run
  * @return {Promise<void>}
  */
 async function writeJsonReport(deployId, reason = null, refusal = null) {
-  if (!config.jsonReport) {
+  const path = config ? config.jsonReport : input('json-report');
+  if (!path) {
     return;
   }
 
-  const report = await org.fetchReport(deployId);
+  const report = org ? await org.fetchReport(deployId) : null;
   const detail = deployFailureDetail(report, {fallbackMessage: reason, refusal});
   try {
-    await writeFile(config.jsonReport, `${JSON.stringify(detail, null, 2)}\n`, 'utf8');
-    console.log(`Wrote the deployment report to ${config.jsonReport}.`);
+    await writeFile(
+      config ? path : resolve(input('working-directory', '.'), path),
+      `${JSON.stringify(detail, null, 2)}\n`,
+      'utf8'
+    );
+    console.log(`Wrote the deployment report to ${path}.`);
   } catch (thrown) {
-    warn(`Could not write the deployment report to ${config.jsonReport}: ${thrown.message}`);
+    warn(`Could not write the deployment report to ${path}: ${thrown.message}`);
   }
 
-  await setOutput('json-report-path', config.jsonReport);
+  await setOutput('json-report-path', path);
   await setOutput('component-failures', detail.errors.length);
   await setOutput('test-failures', detail.tests.length);
 }
@@ -335,10 +344,13 @@ try {
   await main();
 } catch (thrown) {
   const isRefused = thrown instanceof MalyaviRefusal;
+  // Malyavi's own, or an org id or address in the workflow file that kept the
+  // run from asking it, which stops the run before there is a configuration.
+  const refusal = isRefused ? thrown.code : thrown?.refusal ?? null;
   error(failureMessage(thrown));
-  if (config?.malyavi && (isRefused || thrown instanceof ConfigError)) {
+  if (refusal || (config?.malyavi && thrown instanceof ConfigError)) {
     // Written without a job id: what a caller has to act on is the refusal.
-    await writeJsonReport(undefined, thrown.message, isRefused ? thrown.code : null);
+    await writeJsonReport(undefined, thrown.message, refusal);
     await summary(renderRefusal(config, thrown.message));
   }
   if (!commented) {

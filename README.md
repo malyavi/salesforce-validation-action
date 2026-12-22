@@ -126,17 +126,18 @@ jobs:
       contents: write        # a passing validation is recorded as a tag
       pull-requests: write   # the result is a comment
       id-token: write        # the job proves to Malyavi which workflow it is
-    uses: malyavi/salesforce-validation-action/.github/workflows/validate.yml@v2.6.0
+    uses: malyavi/salesforce-validation-action/.github/workflows/validate.yml@v2.7.0
     with:
       org-id: 00Dxx0000001gERAAY
+      malyavi-url: https://malyavi.example   # as Malyavi gives it for the org
 ```
 
 | Input | Default | What it does |
 | --- | --- | --- |
 | `org-id` | — | The org's 18-character id. This repository must be registered with Malyavi for it. |
+| `malyavi-url` | — | Malyavi's address, `https` and with no trailing slash. The workflow file Malyavi writes when deployments are turned on holds the right one. |
 | `source-dirs` | `force-app` | The package directories. |
 | `api-version` | `68.0` | Used only to write a project file for a repository that has none. |
-| `stage` | `production` | The stage of Malyavi the org is connected to: `production` or `staging`. |
 
 It runs the repository's Lightning Web Component tests, when it has a Jest
 runner, validates the delta at `RunLocalTests`, records a passing run for a
@@ -183,8 +184,12 @@ built on the assumption that the pull request is hostile:
   result reaches the comment as data, cut to size and escaped.
 - **The deployment is always check-only.** The option is written in the code, and
   no input reaches it.
-- **Malyavi's address is not an input.** It comes from a list in the code, so a
-  pull request cannot have the identity token sent somewhere else.
+- **The identity token is good only where it is sent.** Malyavi's address is an
+  input, so a pull request can change it in its copy of the calling workflow.
+  The token is made out to that same address, and Malyavi refuses one made out
+  to any other. A redirect is not followed.
+- **Nothing is sent to an address that is not Salesforce's.** The org's address
+  comes with each proof, and has to be `https` on a `my.salesforce.com` host.
 - **Commands the action runs do not see the job's tokens**, and the CLI is
   installed from an empty directory, where the repository's `.npmrc` does not
   apply.
@@ -361,7 +366,7 @@ a credential passed together with `malyavi-org-id`.
 | `instance-url` | `https://login.salesforce.com` | `https://test.salesforce.com` for a sandbox. |
 | `auth-url` | — | An sfdx auth URL instead of the three above. |
 | `malyavi-org-id` | — | The 18-character id of an org connected to Malyavi, instead of a credential. For the published workflow; see above. |
-| `malyavi-stage` | `production` | The stage of Malyavi the org is connected to: `production` or `staging`. |
+| `malyavi-url` | — | Malyavi's address. Required with `malyavi-org-id`, and not used by a run with a credential. |
 | `org-alias` | `validation-target` | Alias for the duration of the run; also names the key file, so two orgs in one job do not collide. |
 
 ### The scope
@@ -476,7 +481,9 @@ component named, and the pipeline that hands failures to whatever will fix them
 had nothing to hand over.
 
 **A run Malyavi refused** also has a `refusal`, the code of the reason, such as
-`repository_not_registered`. No other result has the key.
+`repository_not_registered`. So has a run whose workflow file gives an org id or
+an address that is missing or malformed: `malyavi_org_id_invalid` or
+`malyavi_url_invalid`. No other result has the key.
 
 ## The shared comment
 

@@ -88,6 +88,7 @@ jobs:
         with:
           working-directory: ${{ runner.temp }}/fixture
           malyavi-org-id: 00Dxx0000001gERAAY
+          malyavi-url: https://malyavi.example
           delta: 'false'
           install-toolchain: 'false'
           comment: 'false'

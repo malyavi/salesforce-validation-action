@@ -43,12 +43,12 @@ inputs:
       a workflow Malyavi publishes is signed for; see the README.
     required: false
     default: ''
-  malyavi-stage:
+  malyavi-url:
     description: >-
-      The stage of Malyavi the org is connected to, `production` or `staging`.
-      Only read with `malyavi-org-id`.
+      Malyavi's address, which is required with `malyavi-org-id`. The workflow
+      file Malyavi writes for the org gives it.
     required: false
-    default: production
+    default: ''
   org-alias:
     description: Alias the org is authenticated under for the duration of the run.
     required: false
@@ -325,7 +325,7 @@ runs:
         INPUT_INSTANCE_URL: ${{ inputs.instance-url }}
         INPUT_AUTH_URL: ${{ inputs.auth-url }}
         INPUT_MALYAVI_ORG_ID: ${{ inputs.malyavi-org-id }}
-        INPUT_MALYAVI_STAGE: ${{ inputs.malyavi-stage }}
+        INPUT_MALYAVI_URL: ${{ inputs.malyavi-url }}
         INPUT_ORG_ALIAS: ${{ inputs.org-alias }}
         INPUT_SOURCE_DIRS: ${{ inputs.source-dirs }}
         INPUT_EXTRA_DIRS: ${{ inputs.extra-dirs }}
@@ -382,6 +382,6 @@ runs:
       shell: bash
       env:
         INPUT_MALYAVI_ORG_ID: ${{ inputs.malyavi-org-id }}
-        INPUT_MALYAVI_STAGE: ${{ inputs.malyavi-stage }}
+        INPUT_MALYAVI_URL: ${{ inputs.malyavi-url }}
         INPUT_ORG_ALIAS: ${{ inputs.org-alias }}
       run: node "$GITHUB_ACTION_PATH/scripts/cleanup.mjs"
