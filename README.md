@@ -126,7 +126,7 @@ jobs:
       contents: write        # a passing validation is recorded as a tag
       pull-requests: write   # the result is a comment
       id-token: write        # the job proves to Malyavi which workflow it is
-    uses: malyavi/salesforce-validation-action/.github/workflows/validate.yml@v2.6.0
+    uses: malyavi/salesforce-validation-action/.github/workflows/validate.yml@v2.7.0
     with:
       org-id: 00Dxx0000001gERAAY
       malyavi-url: https://malyavi.example   # as Malyavi gives it for the org

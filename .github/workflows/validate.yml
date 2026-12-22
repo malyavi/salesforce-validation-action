@@ -222,7 +222,7 @@ jobs:
       # left a file of that name.
       - name: Validate the changed metadata
         id: validate
-        uses: malyavi/salesforce-validation-action@v2.6.0
+        uses: malyavi/salesforce-validation-action@v2.7.0
         continue-on-error: true
         with:
           malyavi-org-id: ${{ inputs.org-id }}
