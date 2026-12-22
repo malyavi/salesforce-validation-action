@@ -366,7 +366,7 @@ a credential passed together with `malyavi-org-id`.
 | `instance-url` | `https://login.salesforce.com` | `https://test.salesforce.com` for a sandbox. |
 | `auth-url` | — | An sfdx auth URL instead of the three above. |
 | `malyavi-org-id` | — | The 18-character id of an org connected to Malyavi, instead of a credential. For the published workflow; see above. |
-| `malyavi-url` | — | Malyavi's address. Required with `malyavi-org-id`, and not used without it. |
+| `malyavi-url` | — | Malyavi's address. Required with `malyavi-org-id`, and not used by a run with a credential. |
 | `org-alias` | `validation-target` | Alias for the duration of the run; also names the key file, so two orgs in one job do not collide. |
 
 ### The scope

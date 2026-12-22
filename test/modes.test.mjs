@@ -319,6 +319,7 @@ describe('a run Malyavi or Salesforce turns down', () => {
       [{INPUT_MALYAVI_URL: ''}, 'malyavi_url_invalid', /^The `malyavi-url` input is required/],
       [{INPUT_MALYAVI_URL: 'http://malyavi.example'}, 'malyavi_url_invalid', /^The `malyavi-url` input must be/],
       [{INPUT_MALYAVI_URL: `${MALYAVI_URL}/`}, 'malyavi_url_invalid', /^The `malyavi-url` input must be/],
+      [{INPUT_MALYAVI_ORG_ID: ''}, 'malyavi_org_id_invalid', /^The `malyavi-org-id` input is required/],
       [{INPUT_MALYAVI_ORG_ID: '00D'}, 'malyavi_org_id_invalid', /^The `malyavi-org-id` input must be/]
     ];
     for (const [inputs, refusal, message] of wrong) {

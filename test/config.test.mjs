@@ -655,6 +655,19 @@ describe('resolveMalyavi', () => {
     }
   });
 
+  it('takes an empty id beside the address as a missing one, unless there is any of a credential', () => {
+    process.env.INPUT_MALYAVI_URL = ADDRESS;
+    process.env.INPUT_MALYAVI_ORG_ID = ' ';
+    assert.throws(resolveMalyavi, {message: /`malyavi-org-id` input is required/, refusal: 'malyavi_org_id_invalid'});
+    for (const name of ['JWT_KEY', 'USERNAME', 'CLIENT_ID', 'AUTH_URL']) {
+      process.env[`INPUT_${name}`] = 'given';
+      assert.equal(resolveMalyavi(), null, name);
+      delete process.env[`INPUT_${name}`];
+    }
+    delete process.env.INPUT_MALYAVI_URL;
+    assert.equal(resolveMalyavi(), null, 'Neither given: a run that is missing its credential.');
+  });
+
   it('refuses a run without an address by the input\'s name, and one a token must not go to', () => {
     process.env.INPUT_MALYAVI_ORG_ID = ORG_ID;
     assert.throws(resolveMalyavi, {name: 'ConfigError', message: /`malyavi-url` input is required/});
